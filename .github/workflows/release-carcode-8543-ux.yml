@@ -5,7 +5,7 @@ on:
     paths: ['.github/workflows/release-carcode-8543-google.yml', 'release-8543-ux/**']
 concurrency:
   group: publish-carcode-8543
-  cancel-in-progress: false
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
