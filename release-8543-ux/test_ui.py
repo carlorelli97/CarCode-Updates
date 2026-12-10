@@ -124,7 +124,7 @@ def test():
  print('PASS: schermata reale Tk 950x545; nomi senza codici, rinomina effettiva non altera routing; picker CarCode, filtro e multiselezione, scorciatoie, memoria, annullamento.')
 def generic_dialog_regressions():
  # Reuse the official baseline suite for other callers of the shared file picker.
- core=(suite.parent/'windows-google'/'test_ui.py').read_text(encoding='utf-8')
+ core=(suite.parent/'release-8542-google'/'test_ui.py').read_text(encoding='utf-8')
  case=core[core.index('def verify_dialogs('):core.index('with tempfile.TemporaryDirectory() as d:')]
  ns={**globals(), 'dialogs':dialoghi.dialogs,'filedialog':dialoghi.filedialog,
      'matches':dialoghi.matches,'chosen_path':dialoghi.chosen_path}
