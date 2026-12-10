@@ -17,7 +17,13 @@ try {
 } finally { $outer.Dispose() }
 $core=[IO.Compression.ZipFile]::OpenRead($patch)
 try { [IO.Compression.ZipFileExtensions]::ExtractToFile($core.GetEntry('CarCode.ico'),$payloadIcon) } finally { $core.Dispose() }
-& $csc /nologo /target:winexe /platform:x64 /optimize+ /utf8output /codepage:65001 "/out:$exe" "/resource:$payload,CarCodePayload" "/win32icon:$payloadIcon" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll (Join-Path $PSScriptRoot 'CarCodeSetup.cs')
+$fullHash=(Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash.ToLowerInvariant()
+$template=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'CarCodeSetup.cs') -Raw
+$oldHash='c310f29ed3cc1fa653bf07a383a2b3559b16097ff878b4811461f404793cd4a7'
+if(!($template.Contains('PayloadHash = "'+$oldHash+'"'))) { throw 'Checksum sorgente inatteso.' }
+$compiledSource=Join-Path $root 'CarCodeSetup.cs'
+$template.Replace($oldHash,$fullHash) | Set-Content -LiteralPath $compiledSource -Encoding utf8
+& $csc /nologo /target:winexe /platform:x64 /optimize+ /utf8output /codepage:65001 "/out:$exe" "/resource:$payload,CarCodePayload" "/win32icon:$payloadIcon" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll $compiledSource
 if ($LASTEXITCODE -ne 0 -or !(Test-Path $exe)) { throw 'Compilazione EXE non riuscita.' }
 $env:LOCALAPPDATA=$local
 $env:APPDATA=$roaming
