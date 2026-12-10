@@ -31,8 +31,16 @@ function Await-Button($p,$name,$seconds) {
     if($p.MainWindowHandle -ne 0) {
       $ui=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
       $condition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$name)
-      $b=$ui.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
-      if($null -ne $b -and $b.Current.IsEnabled) { return $b }
+      $buttonType=[System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Button)
+      $both=[System.Windows.Automation.AndCondition]::new($condition,$buttonType)
+      $all=$ui.FindAll([System.Windows.Automation.TreeScope]::Descendants,$both)
+      foreach($b in $all) {
+        $pattern=$null
+        if($b.Current.IsEnabled -and !$b.Current.IsOffscreen -and
+           $b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) { return $b }
+      }
     }
     Start-Sleep -Seconds 1
   } while((Get-Date) -lt $deadline)

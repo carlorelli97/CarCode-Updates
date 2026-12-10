@@ -2,7 +2,7 @@ name: Pubblica CarCode Windows 8.5.41
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/release-carcode-8541-layout.yml']
+    paths: ['.github/workflows/release-carcode-8541-layout.yml', 'release-8541-layout/**']
 concurrency:
   group: publish-carcode-8541
   cancel-in-progress: false
