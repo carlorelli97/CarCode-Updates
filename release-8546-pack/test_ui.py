@@ -5,7 +5,8 @@ from unittest.mock import Mock, patch
 from tkinter import filedialog as shell
 from tkinter import filedialog as filedialog_module
 
-src=Path(__file__).parent/'src'
+src=Path(os.environ['LOCALAPPDATA'])/'CarCode'
+assert (src/'CarCode.pyw').is_file(), 'Installazione Windows non trovata'
 sys.path.insert(0,str(src))
 from carcode_modules import dialoghi
 from carcode_modules.prime import salva_output_distinti
