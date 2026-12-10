@@ -20,7 +20,9 @@ with zipfile.ZipFile(base_path) as z:
     originals = {n:z.read(n) for n in z.namelist()}
     z.extractall(src)
 p=src/'CarCode.pyw';p.write_bytes(p.read_bytes().replace(b'\r\n',b'\n'))
-subprocess.run(['git','apply','--whitespace=nowarn',str(here/'pack.patch')],cwd=src,check=True)
+patch=scratch/'pack.patch'
+patch.write_bytes((here/'pack.patch').read_bytes().replace(b'\r\n',b'\n'))
+subprocess.run(['git','-c','core.autocrlf=false','apply','--ignore-space-change','--whitespace=nowarn',str(patch)],cwd=src,check=True)
 new = {'carcode_modules/'+p.name:p.read_bytes() for p in (src/'carcode_modules').glob('pack*.py')}
 assert len(new) == 5
 files = originals | new
