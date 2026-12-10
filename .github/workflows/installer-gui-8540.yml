@@ -2,7 +2,7 @@ name: Installer unico CarCode 8.5.40
 on:
   push:
     branches: [main]
-    paths: ['installer-gui-8540/CarCodeSetup.cs']
+    paths: ['installer-gui-8540/CarCodeSetup.cs', 'installer-gui-8540/build-check.ps1']
 concurrency:
   group: publish-setup-8540
   cancel-in-progress: false
