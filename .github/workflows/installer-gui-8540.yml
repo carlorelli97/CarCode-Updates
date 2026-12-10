@@ -1,0 +1,48 @@
+name: Installer unico CarCode 8.5.40
+on:
+  push:
+    branches: [main]
+    paths: ['installer-gui-8540/CarCodeSetup.cs']
+concurrency:
+  group: publish-setup-8540
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compila e avvia l'installer sul PC Windows isolato
+        shell: pwsh
+        run: ./installer-gui-8540/build-check.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CarCodeSetup-v8.5.40
+          path: download-output/
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CarCodeSetup-v8.5.40
+          path: download-output
+      - name: Aggiungi solo EXE e checksum alla release esistente
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd download-output
+          sha256sum -c CarCodeSetup.exe.sha256
+          gh release view v8.5.40 --repo "$GITHUB_REPOSITORY" --json isDraft,assets --jq 'select(.isDraft == false and (.assets | any(.name == "CarCode-update.zip"))) | .isDraft' | grep -Fx false
+          gh release upload v8.5.40 --repo "$GITHUB_REPOSITORY" CarCodeSetup.exe CarCodeSetup.exe.sha256
+          gh release view v8.5.40 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fx CarCodeSetup.exe
