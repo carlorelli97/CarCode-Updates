@@ -1,0 +1,285 @@
+--- a/CarCode.pyw
++++ b/CarCode.pyw
+@@ -4074,18 +4074,22 @@
+     def mostra_avviso_aggiornamento(self, versione, aggiorna):
+         import customtkinter as ctk
+ 
++        previous = getattr(self, "_update_notice", None)
++        if previous is not None and previous.winfo_exists():
++            previous.destroy()
+         avviso = ctk.CTkFrame(self._footer, fg_color="transparent")
++        self._update_notice = avviso
+         avviso.pack(side="bottom", anchor="w", pady=(4,0))
+         ctk.CTkLabel(avviso, text=f"Disponibile {versione}").pack(side="left", padx=5)
+ 
+-        def aggiorna_ora():
++        def rimanda():
++            if self._update_notice is avviso:
++                self._update_notice = None
+             avviso.destroy()
+-            aggiorna()
+-
+-        ctk.CTkButton(avviso, text="Aggiorna ora", width=90, height=28,
+-                      command=aggiorna_ora).pack(side="left", padx=3)
++
++        # The permanent footer button is the only manual update entry point.
+         ctk.CTkButton(avviso, text="Ricordamelo domani", width=130, height=28,
+-                      fg_color="#253B58", command=avviso.destroy).pack(side="left", padx=3)
++                      fg_color="#253B58", command=rimanda).pack(side="left", padx=3)
+ 
+     def _richiedi_sync_zone(self):
+         if getattr(self, '_safe_mode', False): return
+--- a/carcode_modules/pack_pagina.py
++++ b/carcode_modules/pack_pagina.py
+@@ -78,8 +78,12 @@
+         except (OSError,ValueError):found=''
+         state='Archivio ordini configurato per i palmari.' if found else 'Archivio ordini non configurato per i palmari.'
+         archive.configure(text=state)
++        registry.refresh()
+     settings.refresh_archive=refresh_archive
+-    nav_buttons(scanner,[('Gestisci palmari',app.apri_scanner),('Impostazioni connessione',lambda:app.apri_scanner(connessione=True))])
++    nav_buttons(scanner,[('Ordini palmari',app.apri_scanner),('Impostazioni connessione',lambda:app.apri_scanner(connessione=True))])
++    from .palmari_dispositivi import DeviceRegistry
++    registry=DeviceRegistry(scanner,settings,company=context,restricted=bool(
++        getattr(app,'_safe_mode',False) or getattr(app,'_pack_disabled',False)))
+     pairing=card(options)
+     label(pairing,'Pack',True)
+     label(pairing,'Per l’app Android usa il codice di abbinamento: CarCode sceglie l’archivio dei palmari, senza richiedere un altro accesso Google.')
+@@ -99,7 +103,7 @@
+     local_busy=[False]
+     tasks=queue.Queue()
+     actions=[]
+-    app._pack_settings_busy=lambda:local_busy[0]
++    app._pack_settings_busy=lambda:local_busy[0] or registry.writing
+     def task(call,done=None):
+         if local_busy[0] or restricted:return
+         local_busy[0]=True;status.set('Operazione in corso…')
+--- /dev/null
++++ b/carcode_modules/palmari_dispositivi.py
+@@ -0,0 +1,226 @@
++"""Authenticated per-device licence controls inside the Windows Settings card."""
++from datetime import datetime
++import queue
++import re
++import threading
++import tkinter as tk
++from tkinter import ttk
++
++from . import licenza_otp as licenses
++
++
++class RegistryError(ValueError):
++    pass
++
++
++def read_devices():
++    """Only central licence data; never consult the order connection or its key."""
++    value=licenses.scanner_company_action('scanner_lista')
++    devices={}
++    for raw in value['dispositivi']:
++        device=raw.get('dispositivo')
++        if not isinstance(device,str) or not re.fullmatch(r'[A-F0-9]{32}',device) or device in devices:
++            raise RegistryError('Elenco palmari non valido. Nessuna modifica eseguita.')
++        name=raw.get('nome')
++        name=' '.join(name.split())[:100] if isinstance(name,str) else ''
++        version=raw.get('versione')
++        version=version if isinstance(version,str) and re.fullmatch(r'[0-9.]{1,20}',version) else ''
++        stamp=''
++        raw_stamp=raw.get('ultimoControllo')
++        if isinstance(raw_stamp,str) and len(raw_stamp)<=40:
++            try:
++                when=datetime.fromisoformat(raw_stamp.replace('Z','+00:00'))
++                if when.tzinfo is not None:stamp=when.astimezone().strftime('%d/%m/%Y %H:%M')
++            except (ValueError,OverflowError,OSError):
++                pass
++        status=raw.get('stato')
++        devices[device]={'nome':name or 'Palmare senza nome','versione':version,'ultimo':stamp,
++            'stato':status if status in ('ATTIVA','REVOCATA','LICENZA_NON_ATTIVA') else '',
++            'recente':status=='ATTIVA' and raw.get('online') is True}
++    return {'dispositivi':devices,'max':value['max'],'occupati':value['occupati']}
++
++
++def revoke_device(device,company=None):
++    """Check membership and active state immediately before the single targeted write.
++
++    After a possible write we read back the central listing only. No retries and no
++    guessing from the prior state if the operation cannot be verified.
++    """
++    before=read_devices()
++    selected=before['dispositivi'].get(device)
++    if not selected or selected['stato']!='ATTIVA':
++        return before,'Il palmare scelto non risulta attivo. Nessuna revoca inviata.'
++    if company:
++        current=licenses.verified_company()
++        if not current or current.client_id!=company:
++            return None,'Licenza cambiata. Nessuna revoca inviata.'
++    accepted=False
++    try:
++        # This established Windows licence client talks to scanner_revoca. It
++        # does not touch the managed warehouse or its password in either mode.
++        accepted=licenses.scanner_company_action_managed('scanner_revoca',palmare=device) is True
++    except Exception:
++        pass
++    try:
++        after=read_devices()
++    except Exception:
++        return None,('Richiesta accettata; stato finale non verificato. Aggiorna l’elenco, senza ripetere la revoca.'
++                     if accepted else 'Esito non verificato. Aggiorna l’elenco, senza ripetere la revoca.')
++    row=after['dispositivi'].get(device)
++    if row and row['stato']=='REVOCATA':
++        return after,'Revoca verificata. Il palmare non è più autorizzato.'
++    return None,'La revoca non risulta confermata. Aggiorna l’elenco, senza ripetere la revoca.'
++
++
++class DeviceRegistry:
++    def __init__(self,parent,owner,*,company,restricted=False):
++        self.owner=owner
++        self.company=company
++        self.restricted=restricted
++        self.busy=False
++        self.writing=False
++        self.rows={}
++        self.fresh=False
++        self.target=None
++        self.results=queue.Queue()
++        self.frame=box=tk.Frame(parent,bg='#16263D',padx=15,pady=4)
++        box.pack(fill='x')
++        label=lambda host,txt,**opts:tk.Label(host,text=txt,bg='#16263D',fg='#E7F1FF',
++             font=('Segoe UI',10),anchor='w',justify='left',**opts)
++        from .informazioni import rounded_button
++        def button(host,txt,cmd,color='#25446A'):
++            return rounded_button(host,txt,cmd,color=color,height=34)
++        heading=label(box,'Palmari associati alla licenza')
++        heading.configure(font=('Segoe UI',12,'bold'))
++        heading.pack(fill='x',pady=(2,2))
++        controls=tk.Frame(box,bg='#16263D')
++        controls.pack(fill='x',pady=(2,5))
++        self.refresh_btn=button(controls,'Aggiorna elenco',self.refresh)
++        self.refresh_btn.pack(side='left',padx=(0,7))
++        self.revoke_btn=button(controls,'Revoca selezionato',self.ask_confirm,'#723245')
++        self.revoke_btn.pack(side='left')
++
++        table=tk.Frame(box,bg='#16263D')
++        table.pack(fill='x')
++        style=ttk.Style(table)
++        style.configure('ScannerDevices.Treeview',background='#10223A',fieldbackground='#10223A',
++                        foreground='#F5F8FD',borderwidth=0,rowheight=25,font=('Segoe UI',10))
++        style.configure('ScannerDevices.Treeview.Heading',background='#223D5B',foreground='#F5F8FD',
++                        borderwidth=0,font=('Segoe UI',9,'bold'))
++        style.map('ScannerDevices.Treeview',background=[('selected','#285C9D')],foreground=[('selected','#FFFFFF')])
++        self.list=ttk.Treeview(table,columns=('name','license','seen'),show='headings',
++                                selectmode='browse',height=3,style='ScannerDevices.Treeview')
++        for k,title,width in (('name','Palmare',160),('license','Licenza',105),('seen','Ultima verifica',175)):
++            self.list.heading(k,text=title,anchor='w');self.list.column(k,width=width,minwidth=74,anchor='w')
++        scrollbar=ttk.Scrollbar(table,orient='vertical',command=self.list.yview)
++        scrollbar.pack(side='right',fill='y')
++        self.list.configure(yscrollcommand=scrollbar.set)
++        self.list.pack(side='left',fill='x',expand=True)
++        self.list.bind('<<TreeviewSelect>>',self.selection_changed)
++        self.details=label(box,'',wraplength=485)
++        self.details.pack(fill='x',pady=(4,0))
++        self.status=label(box,'Verifica lo stato dei palmari dal servizio licenze.',wraplength=485)
++        self.status.configure(fg='#BDCCE3')
++        self.status.pack(fill='x',pady=(2,4))
++        self.confirm_box=tk.Frame(box,bg='#16263D')
++        self.question=label(self.confirm_box,'',wraplength=485)
++        self.question.pack(fill='x',pady=(2,3))
++        bar=tk.Frame(self.confirm_box,bg='#16263D')
++        bar.pack(fill='x')
++        button(bar,'Conferma revoca',self.confirm_revoke,'#723245').pack(side='left',padx=(0,7))
++        button(bar,'Annulla',self.hide_confirm).pack(side='left')
++        if self.restricted or not self.company:
++            self.status.configure(text='Gestione palmari non disponibile in modalità protetta.' if self.restricted
++                                  else 'Verifica prima la licenza Windows di questa azienda.')
++        self.set_actions()
++
++    def selection(self):
++        found=self.list.selection()
++        return found[0] if found else None
++
++    def selection_changed(self,event=None):
++        target=self.selection()
++        if self.target and target!=self.target:self.hide_confirm()
++        row=self.rows.get(target)
++        if row:
++            note=('Verifica recente' if row['recente'] else 'Nessuna verifica recente') if row['stato']=='ATTIVA' else 'Non autorizzato al lavoro'
++            version='Versione '+row['versione'] if row['versione'] else 'Versione non rilevata'
++            self.details.configure(text=f'ID: {target} · {version} · {note}')
++        else:self.details.configure(text='')
++        self.set_actions()
++
++    def set_actions(self):
++        enabled=bool(self.company) and not self.restricted and not self.busy
++        row=self.rows.get(self.selection())
++        self.refresh_btn.configure(state='normal' if enabled else 'disabled')
++        self.revoke_btn.configure(state='normal' if enabled and self.fresh and row and row['stato']=='ATTIVA' else 'disabled')
++
++    def hide_confirm(self):
++        self.target=None
++        self.confirm_box.pack_forget()
++
++    def ask_confirm(self):
++        target=self.selection()
++        row=self.rows.get(target)
++        if self.busy or self.restricted or not self.fresh or not row or row['stato']!='ATTIVA':return
++        self.target=target
++        self.question.configure(text=f"Revocare {row['nome']} (ID …{target[-6:]})? Il palmare non potrà più lavorare finché non sarà associato di nuovo.")
++        self.confirm_box.pack(fill='x',pady=(0,8))
++
++    def confirm_revoke(self):
++        target=self.target
++        row=self.rows.get(target)
++        if self.busy or self.restricted or not self.fresh or target!=self.selection() or not row or row['stato']!='ATTIVA':return
++        self.hide_confirm()
++        self.start(lambda:revoke_device(target,self.company),write=True)
++
++    def start(self,work,write=False):
++        if self.busy or self.restricted or not self.company:return
++        self.hide_confirm()
++        self.busy=True
++        self.writing=write
++        self.fresh=False
++        self.set_actions()
++        self.status.configure(text='Verifica della revoca in corso…' if write else 'Aggiornamento elenco dal servizio licenze…')
++        def run():
++            try:
++                current=licenses.verified_company()
++                if not current or current.client_id!=self.company:raise RegistryError('Licenza di questa azienda non più verificata.')
++                snapshot,message=work()
++                current=licenses.verified_company()
++                if not current or current.client_id!=self.company:
++                    snapshot,message=None,'Licenza cambiata. Riapri Impostazioni dispositivi.'
++                self.results.put((snapshot,message))
++            except RegistryError as exc:self.results.put((None,str(exc)))
++            except Exception:
++                self.results.put((None,'Esito non verificato. Aggiorna l’elenco.' if write else 'Elenco palmari non disponibile. Riprova.'))
++        threading.Thread(target=run,daemon=True).start()
++        self.owner.after(80,self.poll)
++
++    def refresh(self):
++        self.start(lambda:(read_devices(),None))
++
++    def poll(self):
++        if not self.frame.winfo_exists():return
++        try:result,message=self.results.get_nowait()
++        except queue.Empty:
++            self.owner.after(80,self.poll)
++            return
++        self.busy=False
++        self.writing=False
++        if result is not None:
++            self.fresh=True
++            selected=self.selection()
++            self.rows=result['dispositivi']
++            self.list.delete(*self.list.get_children())
++            states={'ATTIVA':'Attiva','REVOCATA':'Revocata','LICENZA_NON_ATTIVA':'Non attiva'}
++            for device,row in sorted(self.rows.items(),key=lambda item:(item[1]['stato']!='ATTIVA',item[1]['nome'].casefold())):
++                self.list.insert('','end',iid=device,values=(row['nome'],states.get(row['stato'],'Non verificata'),row['ultimo'] or '—'))
++            if selected in self.rows:self.list.selection_set(selected)
++            if message is None:
++                message=f"Palmari attivi: {result['occupati']} / {result['max']}."
++                if not self.rows:message+=' Nessun palmare associato alla licenza.'
++        elif self.rows:
++            message=(message or 'Servizio licenze non disponibile.')+' Ultimo elenco conservato, non verificato.'
++        self.status.configure(text=message or 'Servizio licenze non disponibile.')
++        self.selection_changed()
