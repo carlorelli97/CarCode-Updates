@@ -1,0 +1,66 @@
+name: Pubblica CarCode Windows 8.5.41
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-carcode-8541-layout.yml']
+concurrency:
+  group: publish-carcode-8541
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+      - name: Compila il pacchetto ufficiale cumulativo
+        shell: pwsh
+        run: python release-8541-layout/prepare.py
+      - name: Verifica installer, schermo compatto e avvisi in Windows
+        shell: pwsh
+        run: ./release-8541-layout/check.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CarCode-8.5.41-release
+          path: |
+            release-8541-layout/release/CarCode_8.5.41.zip
+            release-8541-layout/release/CarCode-update.zip
+            release-8541-layout/release/version.json
+            download-output/CarCodeSetup.exe
+            download-output/CarCodeSetup.exe.sha256
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CarCode-8.5.41-release
+          path: assets
+      - name: Pubblica soltanto se tutti i file sono coerenti
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir upload
+          find assets -type f -exec cp {} upload/ \;
+          cd upload
+          test "$(jq -r '.version' version.json)" = 8.5.41
+          echo "$(jq -r '.sha256' version.json)  CarCode-update.zip" | sha256sum -c
+          sha256sum -c CarCodeSetup.exe.sha256
+          if gh release view v8.5.41 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "La release esiste già, nessun file sovrascritto." >&2
+            exit 1
+          fi
+          gh release create v8.5.41 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "CarCode Windows 8.5.41" --notes "Menu e dashboard per schermi compatti, Ordini esteri nella dashboard, versione installata ben visibile e avvisi interni CarCode. Aggiornamento cumulativo senza reinstallazione." CarCode_8.5.41.zip CarCode-update.zip version.json CarCodeSetup.exe CarCodeSetup.exe.sha256
