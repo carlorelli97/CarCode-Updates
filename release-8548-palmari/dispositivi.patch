@@ -1,0 +1,487 @@
+--- a/carcode_modules/palmari.py
++++ b/carcode_modules/palmari.py
+@@ -216,7 +216,8 @@
+         self.generate.pack(side='left',padx=(0,4))
+         self.copy=button(controls,'Copia OTP',self.copy_code)
+         self.copy.pack(side='left',padx=4)
+-        button(controls,'Chiudi scheda',self.close).pack(side='right')
++        self.dismiss=button(controls,'Chiudi scheda',self.close)
++        self.dismiss.pack(side='right')
+         tk.Label(frame,textvariable=self.notice,bg=PANEL,fg=FG,anchor='w',justify='left',wraplength=520).grid(row=4,column=0,columnspan=2,sticky='ew',pady=(4,0))
+         self.paint()
+ 
+@@ -229,9 +230,14 @@
+     def paint(self):
+         self.generate.configure(state='disabled' if self.active else 'normal')
+         self.copy.configure(state='normal' if self.code else 'disabled')
++        self.dismiss.configure(state='disabled' if self.active else 'normal')
+         for field in self.entries:field.configure(state='disabled' if self.active else 'normal')
+ 
+     def layout(self):
++        if self.remote is None:
++            if self.opened:self.frame.pack(fill='x',pady=6)
++            else:self.frame.pack_forget();self.target.set('');self.name.set('');self.notice.set('')
++            return
+         if self.opened:
+             self.remote.grid_remove()
+             self.frame.grid(row=2,column=0,sticky='ew',padx=14,pady=4)
+@@ -573,40 +579,13 @@
+             if getattr(app,'_embedded_active',None) is win and win.menu=='Palmari':
+                 dialogs.showinfo('Stato ordini sui palmari','\n'.join(lines) or 'Nessun ordine trovato sul server.',parent=win)
+         task(lambda:request(u,t,device,'search_orders',query=query.strip()),done,deadline=40)
+-    def refresh():
+-        u,t=url.get().strip(),token.get().strip()
+-        def done(data):
+-            save_config((u,t));checked();counts=data['counts'];metrics['orders'].set(str(sum(counts.values())))
+-            status.set(f"Palmari · {counts['pending']} da preparare · {counts['working']} in preparazione · {counts['closed']} preparati · {datetime.now():%H:%M:%S}")
+-        task(lambda:request(u,t,device,'order_status'),done,deadline=40)
+-    def devices_license():
+-        from .licenza_otp import scanner_company_action
+-        def done(data):
+-            lines=[f"Palmari attivi: {data['occupati']} / {data['max']}"]
+-            for d in data['dispositivi']:
+-                lines.append(f"{d.get('nome','')} · {d.get('dispositivo','')} · {d.get('stato','')} · {'Online' if d.get('online') is True else 'Non online'}")
+-            if data['max']==0:lines.append('Limite palmari non impostato: chiedi all’amministratore di configurarlo nell’Attivatore.')
+-            if getattr(app,'_embedded_active',None) is win and win.menu=='Palmari':
+-                dialogs.showinfo('Palmari aziendali','\n'.join(lines),parent=win)
+-        task(lambda:scanner_company_action('scanner_lista'),done,deadline=25)
+-    def submit_scanner_otp(target,name,complete,failed):
+-        if busy['remote']:return False
+-        from .licenza_otp import scanner_company_action
+-        def done(otp):
+-            status.set('OTP generato dal servizio licenze. Valido per 10 minuti.')
+-            complete(otp)
+-        task(lambda:scanner_company_action('scanner_otp',target,name),done,
+-             deadline=25,operation='write',on_error=failed)
+-        return True
+-    association=AssociationPanel(win,button,remote,submit_scanner_otp,managed=False)
+-    issue_scanner_otp=association.show
+     def clear():
+         if not dialogs._dialog('Svuota ordini sui palmari','Eliminare TUTTI gli ordini condivisi, anche quelli preparati o in lavorazione? SKU, varianti ed EAN saranno conservati. Operazione irreversibile. Fermare prima il lavoro sui palmari.',parent=win,choices=(('Annulla',False),('Svuota tutti',True))):return
+         u,t=url.get().strip(),token.get().strip()
+         def done(data):
+             save_config((u,t));checked();metrics['orders'].set('0');metrics['photos'].set('0');transfer.update(done=None,total=None);app._last_palmari_receipts=None;metrics['device'].set('—');device_note.set('Conferme precedenti azzerate.');status.set(f"Ordini rimossi dal server: {data['removed']}. Aggiornare i palmari.")
+         task(lambda:request(u,t,device,'clear_orders',confirm=True),done,operation='write')
+-    for parent, items in [(controls,[('Leggi PDF',load),('Esporta CSV',export_csv),('Associa EAN',associate),('INVIA ORDINI',send)]),(remote,[('CERCA ORDINE',search),('SINCRONIZZA / STATO',refresh),('PALMARI AZIENDALI',devices_license),('GENERA OTP',issue_scanner_otp),('SVUOTA ORDINI',clear)])]:
++    for parent, items in [(controls,[('Leggi PDF',load),('Esporta CSV',export_csv),('Associa EAN',associate),('INVIA ORDINI',send)]),(remote,[('CERCA ORDINE',search),('SVUOTA ORDINI',clear)])]:
+         for col,(title,cmd) in enumerate(items):
+             parent.grid_columnconfigure(col,weight=1)
+             group='both' if cmd==send else ('pdf' if cmd in (load,export_csv) else 'remote')
+@@ -631,7 +610,6 @@
+             settings.grid_remove();summary.grid();history_panel.grid();holder.grid();remote.grid();controls.grid();hint.grid()
+             win.show('Palmari')
+             if not url.get() or not token.get():status.set('Configura prima URL e codice segreto dal menu Connessione.')
+-        association.layout()
+     win.operazione_in_corso=lambda:any(busy.values())
+     win.mostra_connessione=show_settings
+     win.carica_ultimo=lambda:load(auto=True,latest=True)
+@@ -907,46 +885,13 @@
+             if getattr(app,'_embedded_active',None) is win and win.menu=='Palmari':
+                 dialogs.showinfo('Stato ordini sui palmari','\n'.join(lines) or 'Nessun ordine trovato sul server.',parent=win)
+         task(lambda:request(u,t,device,'search_orders',query=query.strip()),done,deadline=60)
+-    def refresh():
+-        u,t=url.get().strip(),token.get().strip()
+-        def done(data):
+-            save_config((u,t));checked();counts=data['counts'];metrics['orders'].set(str(sum(counts.values())))
+-            status.set(f"Palmari · {counts['pending']} da preparare · {counts['working']} in preparazione · {counts['closed']} preparati · {datetime.now():%H:%M:%S}")
+-        task(lambda:request(u,t,device,'order_status'),done,deadline=60)
+-    def devices_license():
+-        from .licenza_otp import scanner_company_action_managed
+-        def done(data):
+-            lines=[f"Palmari attivi: {data['occupati']} / {data['max']}"]
+-            for d in data['dispositivi']:
+-                lines.append(f"{d.get('nome','')} · {d.get('dispositivo','')} · {d.get('stato','')} · {'Online' if d.get('online') is True else 'Non online'}")
+-            if data['max']==0:lines.append('Limite palmari non impostato: chiedi all’amministratore di configurarlo nell’Attivatore.')
+-            if getattr(app,'_embedded_active',None) is win and win.menu in ('Palmari','Connessione'):
+-                dialogs.showinfo('Palmari aziendali','\n'.join(lines),parent=win)
+-        task(lambda:scanner_company_action_managed('scanner_lista'),done,deadline=25)
+-    def submit_scanner_otp(target,name,complete,failed):
+-        if busy['remote']:return False
+-        from .licenza_otp import scanner_company_action_managed
+-        def done(otp):
+-            status.set('OTP generato dal servizio licenze. Valido per 5 minuti.')
+-            complete(otp)
+-        task(lambda:scanner_company_action_managed('scanner_otp',nome=name),done,
+-             deadline=25,operation='write',on_error=failed)
+-        return True
+-    association=AssociationPanel(win,button,remote,submit_scanner_otp,managed=True)
+-    issue_scanner_otp=association.show
+-    def revoke_scanner():
+-        from .licenza_otp import scanner_company_action_managed
+-        target=dialogs.askstring('Scollega palmare','Incolla l’ID del palmare dalla lista Palmari aziendali:',parent=win)
+-        if not target:return
+-        if not dialogs.askyesno('Scollega palmare','Revocare l’accesso agli ordini per questo dispositivo? Gli ordini non saranno eliminati.',parent=win):return
+-        task(lambda:scanner_company_action_managed('scanner_revoca',palmare=target),lambda _:status.set('Palmare scollegato.'),deadline=25,operation='write')
+     def clear():
+         if not dialogs._dialog('Svuota ordini sui palmari','Eliminare TUTTI gli ordini condivisi, anche quelli preparati o in lavorazione? SKU, varianti ed EAN saranno conservati. Operazione irreversibile. Fermare prima il lavoro sui palmari.',parent=win,choices=(('Annulla',False),('Svuota tutti',True))):return
+         u,t=url.get().strip(),token.get().strip()
+         def done(data):
+             save_config((u,t));checked();metrics['orders'].set('0');metrics['photos'].set('0');transfer.update(done=None,total=None);app._last_palmari_receipts=None;metrics['device'].set('—');device_note.set('Conferme precedenti azzerate.');status.set(f"Ordini rimossi dal server: {data['removed']}. Aggiornare i palmari.")
+         task(lambda:request(u,t,device,'clear_orders',confirm=True),done,operation='write')
+-    for parent, items in [(controls,[('Leggi PDF',load),('Esporta CSV',export_csv),('Associa EAN',associate),('INVIA ORDINI',send)]),(remote,[('CERCA ORDINE',search),('SINCRONIZZA / STATO',refresh),('PALMARI AZIENDALI',devices_license),('GENERA OTP',issue_scanner_otp),('SVUOTA ORDINI',clear)])]:
++    for parent, items in [(controls,[('Leggi PDF',load),('Esporta CSV',export_csv),('Associa EAN',associate),('INVIA ORDINI',send)]),(remote,[('CERCA ORDINE',search),('SVUOTA ORDINI',clear)])]:
+         for col,(title,cmd) in enumerate(items):
+             parent.grid_columnconfigure(col,weight=1)
+             group='both' if cmd==send else ('pdf' if cmd in (load,export_csv) else 'remote')
+@@ -956,12 +901,9 @@
+     history_panel=tk.Frame(win,bg=PANEL,padx=9,pady=5);history_panel.grid(row=10,column=0,sticky='ew',padx=14,pady=(0,7))
+     tk.Label(history_panel,text='OPERAZIONI RECENTI',bg=PANEL,fg=MUTED,font=('Segoe UI',9,'bold')).pack(anchor='w')
+     tk.Label(history_panel,textvariable=history,bg=PANEL,fg=FG,justify='left',anchor='w',font=('Segoe UI',9),height=3).pack(fill='x')
+-    settings_note=tk.Label(settings,text='Genera un OTP a 6 cifre. Inseriscilo nel palmare: la configurazione non richiede URL o password.',bg=BG,fg=MUTED,wraplength=width-60,justify='left',anchor='w')
++    settings_note=tk.Label(settings,text='Per aggiungere un palmare, apri Dispositivi → Impostazioni dispositivi.',bg=BG,fg=MUTED,wraplength=width-60,justify='left',anchor='w')
+     settings_note.grid(row=2,column=0,columnspan=2,sticky='ew',pady=8)
+     connect_button=button(settings,'Verifica connessione',connection);connect_button.grid(row=3,column=1,sticky='w',padx=8,pady=8);buttons.append((connect_button,'remote'))
+-    otp_button=button(settings,'Genera OTP per nuovo palmare',issue_scanner_otp);otp_button.grid(row=4,column=1,sticky='w',padx=8,pady=4);buttons.append((otp_button,'remote'))
+-    list_button=button(settings,'Palmari aziendali',devices_license);list_button.grid(row=5,column=1,sticky='w',padx=8,pady=4);buttons.append((list_button,'remote'))
+-    revoke_button=button(settings,'Scollega palmare',revoke_scanner);revoke_button.grid(row=6,column=1,sticky='w',padx=8,pady=4);buttons.append((revoke_button,'remote'))
+     button(settings,'Torna ai palmari',lambda:show_settings(False)).grid(row=7,column=1,sticky='w',padx=8,pady=4)
+     def show_settings(show=False):
+         if show:
+@@ -973,8 +915,7 @@
+             # Keep in-progress credential drafts; only validated values are saved.
+             settings.grid_remove();summary.grid();history_panel.grid();holder.grid();remote.grid();controls.grid();hint.grid()
+             win.show('Palmari')
+-            status.set('Connessione aziendale tramite licenza · Genera OTP per associare un palmare.')
+-        association.layout()
++            status.set('Connessione aziendale tramite licenza · Associa i palmari da Impostazioni dispositivi.')
+     win.operazione_in_corso=lambda:any(busy.values())
+     win.mostra_connessione=show_settings
+     win.carica_ultimo=lambda:load(auto=True,latest=True)
+--- a/carcode_modules/palmari_dispositivi.py
++++ b/carcode_modules/palmari_dispositivi.py
+@@ -4,7 +4,6 @@
+ import re
+ import threading
+ import tkinter as tk
+-from tkinter import ttk
+ 
+ from . import licenza_otp as licenses
+ 
+@@ -37,7 +36,7 @@
+         devices[device]={'nome':name or 'Palmare senza nome','versione':version,'ultimo':stamp,
+             'stato':status if status in ('ATTIVA','REVOCATA','LICENZA_NON_ATTIVA') else '',
+             'recente':status=='ATTIVA' and raw.get('online') is True}
+-    return {'dispositivi':devices,'max':value['max'],'occupati':value['occupati']}
++    return {'dispositivi':devices,'max':value['max'],'occupati':value['occupati'],'rinomina':value.get('rinomina') is True}
+ 
+ 
+ def revoke_device(device,company=None):
+@@ -72,6 +71,29 @@
+     return None,'La revoca non risulta confermata. Aggiorna l’elenco, senza ripetere la revoca.'
+ 
+ 
++def rename_device(device,company,name):
++    before=read_devices()
++    if not before.get('rinomina'):return before,'Rinomina non disponibile sul servizio licenze.'
++    row=before['dispositivi'].get(device)
++    if not row or row['stato']!='ATTIVA':
++        return before,'Il palmare non è attivo. Nessuna rinomina inviata.'
++    payload=licenses.scanner_credentials()
++    if payload['id']!=company:
++        return None,'Licenza cambiata. Nessuna rinomina inviata.'
++    try:
++        answer=licenses.api(dict(payload,azione='scanner_rinomina',palmare=device,nome=name))
++    except Exception:
++        answer=None
++    try:after=read_devices()
++    except Exception:after=None
++    selected=after['dispositivi'].get(device) if after else None
++    if selected and selected['stato']=='ATTIVA' and selected['nome']==name:
++        return after,'Nome verificato nel servizio licenze.'
++    if isinstance(answer,dict) and answer.get('ok') is False and answer.get('errore')=='Accesso negato':
++        return after,'La rinomina non è disponibile sul servizio licenze.'
++    return None,'Rinomina non confermata. Aggiorna l’elenco senza ripetere la richiesta.'
++
++
+ class DeviceRegistry:
+     def __init__(self,parent,owner,*,company,restricted=False):
+         self.owner=owner
+@@ -81,146 +103,168 @@
+         self.writing=False
+         self.rows={}
+         self.fresh=False
+-        self.target=None
++        self.rename_enabled=False
+         self.results=queue.Queue()
+         self.frame=box=tk.Frame(parent,bg='#16263D',padx=15,pady=4)
+         box.pack(fill='x')
+-        label=lambda host,txt,**opts:tk.Label(host,text=txt,bg='#16263D',fg='#E7F1FF',
+-             font=('Segoe UI',10),anchor='w',justify='left',**opts)
+-        from .informazioni import rounded_button
+-        def button(host,txt,cmd,color='#25446A'):
+-            return rounded_button(host,txt,cmd,color=color,height=34)
+-        heading=label(box,'Palmari associati alla licenza')
+-        heading.configure(font=('Segoe UI',12,'bold'))
+-        heading.pack(fill='x',pady=(2,2))
+-        controls=tk.Frame(box,bg='#16263D')
+-        controls.pack(fill='x',pady=(2,5))
+-        self.refresh_btn=button(controls,'Aggiorna elenco',self.refresh)
+-        self.refresh_btn.pack(side='left',padx=(0,7))
+-        self.revoke_btn=button(controls,'Revoca selezionato',self.ask_confirm,'#723245')
+-        self.revoke_btn.pack(side='left')
+-
+-        table=tk.Frame(box,bg='#16263D')
+-        table.pack(fill='x')
+-        style=ttk.Style(table)
+-        style.configure('ScannerDevices.Treeview',background='#10223A',fieldbackground='#10223A',
+-                        foreground='#F5F8FD',borderwidth=0,rowheight=25,font=('Segoe UI',10))
+-        style.configure('ScannerDevices.Treeview.Heading',background='#223D5B',foreground='#F5F8FD',
+-                        borderwidth=0,font=('Segoe UI',9,'bold'))
+-        style.map('ScannerDevices.Treeview',background=[('selected','#285C9D')],foreground=[('selected','#FFFFFF')])
+-        self.list=ttk.Treeview(table,columns=('name','license','seen'),show='headings',
+-                                selectmode='browse',height=3,style='ScannerDevices.Treeview')
+-        for k,title,width in (('name','Palmare',160),('license','Licenza',105),('seen','Ultima verifica',175)):
+-            self.list.heading(k,text=title,anchor='w');self.list.column(k,width=width,minwidth=74,anchor='w')
+-        scrollbar=ttk.Scrollbar(table,orient='vertical',command=self.list.yview)
+-        scrollbar.pack(side='right',fill='y')
+-        self.list.configure(yscrollcommand=scrollbar.set)
+-        self.list.pack(side='left',fill='x',expand=True)
+-        self.list.bind('<<TreeviewSelect>>',self.selection_changed)
+-        self.details=label(box,'',wraplength=485)
+-        self.details.pack(fill='x',pady=(4,0))
+-        self.status=label(box,'Verifica lo stato dei palmari dal servizio licenze.',wraplength=485)
+-        self.status.configure(fg='#BDCCE3')
+-        self.status.pack(fill='x',pady=(2,4))
+-        self.confirm_box=tk.Frame(box,bg='#16263D')
+-        self.question=label(self.confirm_box,'',wraplength=485)
+-        self.question.pack(fill='x',pady=(2,3))
+-        bar=tk.Frame(self.confirm_box,bg='#16263D')
+-        bar.pack(fill='x')
+-        button(bar,'Conferma revoca',self.confirm_revoke,'#723245').pack(side='left',padx=(0,7))
+-        button(bar,'Annulla',self.hide_confirm).pack(side='left')
++        self.controls=tk.Frame(box,bg='#16263D')
++        self.controls.pack(fill='x',pady=(4,4))
++        self.refresh_btn=self.button(self.controls,'Aggiorna elenco',self.refresh)
++        self.refresh_btn.pack(side='left',padx=(0,8))
++        from .palmari import AssociationPanel
++        pairing=tk.Frame(box,bg='#16263D');pairing.pack(fill='x')
++        self.associate=AssociationPanel(pairing,self.button,None,self.issue_otp,managed=False)
++        self.add_btn=self.button(self.controls,'Associa nuovo palmare',self.associate.show,'#215A9B')
++        self.add_btn.pack(side='left')
++        self.status=self.label(box,'Controllo stato dal servizio licenze. I palmari sincronizzano gli ordini da soli.')
++        self.status.pack(fill='x',pady=(4,8))
++        self.body=tk.Frame(box,bg='#16263D');self.body.pack(fill='x')
++        self.actions=[]
++        self.editor=None
+         if self.restricted or not self.company:
+             self.status.configure(text='Gestione palmari non disponibile in modalità protetta.' if self.restricted
+                                   else 'Verifica prima la licenza Windows di questa azienda.')
+         self.set_actions()
+ 
+-    def selection(self):
+-        found=self.list.selection()
+-        return found[0] if found else None
+-
+-    def selection_changed(self,event=None):
+-        target=self.selection()
+-        if self.target and target!=self.target:self.hide_confirm()
+-        row=self.rows.get(target)
+-        if row:
+-            note=('Verifica recente' if row['recente'] else 'Nessuna verifica recente') if row['stato']=='ATTIVA' else 'Non autorizzato al lavoro'
+-            version='Versione '+row['versione'] if row['versione'] else 'Versione non rilevata'
+-            self.details.configure(text=f'ID: {target} · {version} · {note}')
+-        else:self.details.configure(text='')
+-        self.set_actions()
++    def label(self,parent,text,size=10,bg='#16263D',fg='#E7F1FF',bold=False):
++        return tk.Label(parent,text=text,bg=bg,fg=fg,font=('Segoe UI',size,'bold' if bold else 'normal'),
++                        anchor='w',justify='left',wraplength=460)
++
++    def button(self,parent,text,command,color='#25446A'):
++        from .informazioni import rounded_button
++        return rounded_button(parent,text,command,color=color,height=37)
++
++    def allowed(self):
++        return bool(self.company) and not self.restricted and not self.busy and not self.associate.active
++
++    def issue_otp(self,target,name,complete,failed):
++        if not self.allowed():return False
++        self.start(lambda:(None,None),otp=(target,name,complete,failed))
++        return True
+ 
+     def set_actions(self):
+-        enabled=bool(self.company) and not self.restricted and not self.busy
+-        row=self.rows.get(self.selection())
+-        self.refresh_btn.configure(state='normal' if enabled else 'disabled')
+-        self.revoke_btn.configure(state='normal' if enabled and self.fresh and row and row['stato']=='ATTIVA' else 'disabled')
++        enabled=self.allowed()
++        for button in (self.refresh_btn,self.add_btn):
++            button.configure(state='normal' if enabled else 'disabled')
++        if self.associate.opened and not self.associate.active:
++            self.associate.generate.configure(state='normal' if enabled else 'disabled')
++        for button,mutates in self.actions:
++            button.configure(state='normal' if enabled and (not mutates or self.fresh) else 'disabled')
+ 
+     def hide_confirm(self):
+-        self.target=None
+-        self.confirm_box.pack_forget()
++        if self.editor is not None:
++            self.editor.destroy();self.editor=None
+ 
+-    def ask_confirm(self):
+-        target=self.selection()
+-        row=self.rows.get(target)
+-        if self.busy or self.restricted or not self.fresh or not row or row['stato']!='ATTIVA':return
+-        self.target=target
+-        self.question.configure(text=f"Revocare {row['nome']} (ID …{target[-6:]})? Il palmare non potrà più lavorare finché non sarà associato di nuovo.")
+-        self.confirm_box.pack(fill='x',pady=(0,8))
+-
+-    def confirm_revoke(self):
+-        target=self.target
+-        row=self.rows.get(target)
+-        if self.busy or self.restricted or not self.fresh or target!=self.selection() or not row or row['stato']!='ATTIVA':return
++    def edit(self,host,device,rename):
++        if not self.allowed() or not self.fresh or (rename and not self.rename_enabled):return
++        row=self.rows.get(device)
++        if not row or row['stato']!='ATTIVA':return
+         self.hide_confirm()
+-        self.start(lambda:revoke_device(target,self.company),write=True)
++        panel=self.editor=tk.Frame(host,bg='#10223A');panel.pack(fill='x',padx=10,pady=(0,10))
++        if rename:
++            self.label(panel,'Nuovo nome del palmare',bold=True,bg='#10223A').pack(fill='x')
++            entry=tk.Entry(panel,font=('Segoe UI',12),bg='#263C56',fg='#FFFFFF',insertbackground='#FFFFFF',relief='flat')
++            entry.insert(0,row['nome']);entry.pack(fill='x',ipady=6,pady=(4,6));entry.select_range(0,'end');entry.focus_set()
++        else:
++            self.label(panel,f"Scollegare {row['nome']} (ID …{device[-6:]})? Il palmare perde l’accesso. Nessun ordine viene eliminato.",
++                       bg='#10223A').pack(fill='x')
++        buttons=tk.Frame(panel,bg='#10223A');buttons.pack(fill='x')
++        def submit():
++            if panel is not self.editor or not self.allowed() or not self.fresh:return
++            if rename:
++                name=' '.join(entry.get().split())
++                if not name or len(name.encode('utf-16-le'))>200 or any(ord(c)<32 or ord(c)==127 for c in name):
++                    self.status.configure(text='Inserisci un nome valido, massimo 100 caratteri.');return
++                if name==row['nome']:self.hide_confirm();return
++                self.start(lambda:rename_device(device,self.company,name),write=True)
++            else:
++                self.start(lambda:revoke_device(device,self.company),write=True)
++        self.button(buttons,'Salva nome' if rename else 'Conferma rimozione',submit,'#215A9B' if rename else '#783345').pack(side='left',padx=(0,7))
++        self.button(buttons,'Annulla',self.hide_confirm).pack(side='left')
++        if rename:entry.bind('<Return>',lambda _:(submit(),'break')[1])
+ 
+-    def start(self,work,write=False):
+-        if self.busy or self.restricted or not self.company:return
++    def render(self):
++        self.hide_confirm()
++        for child in self.body.winfo_children():child.destroy()
++        self.actions=[]
++        for device,row in sorted(self.rows.items(),key=lambda item:(item[1]['stato']!='ATTIVA',item[1]['nome'].casefold())):
++            card=tk.Frame(self.body,bg='#10223A');card.pack(fill='x',pady=(0,8))
++            card_label=lambda text,**opts:self.label(card,text,bg='#10223A',**opts)
++            card_label(row['nome'],size=14,bold=True).pack(fill='x',padx=10,pady=(7,1))
++            status={'ATTIVA':'Attivo','REVOCATA':'Rimosso','LICENZA_NON_ATTIVA':'Licenza non attiva'}.get(row['stato'],'Non verificato')
++            recent=' · verifica recente' if row['recente'] else ''
++            version=' · v'+row['versione'] if row['versione'] else ''
++            card_label(f"{status}{recent} · Ultima verifica: {row['ultimo'] or 'non rilevata'}{version} · ID …{device[-6:]}",
++                       fg='#C0D4EC').pack(fill='x',padx=10)
++            bar=tk.Frame(card,bg='#10223A');bar.pack(fill='x',padx=8,pady=6)
++            buttons=[('Verifica stato',lambda d=device:self.refresh(d),'#25446A',False)]
++            if row['stato']=='ATTIVA':
++                if self.rename_enabled:
++                    buttons.append(('Rinomina',lambda h=card,d=device:self.edit(h,d,True),'#25446A',True))
++                buttons.append(('Rimuovi',lambda h=card,d=device:self.edit(h,d,False),'#783345',True))
++            for col,(caption,command,color,mutates) in enumerate(buttons):
++                btn=self.button(bar,caption,command,color)
++                bar.grid_columnconfigure(col,weight=1,uniform='azioni-palmare')
++                btn.grid(row=0,column=col,sticky='ew',padx=3)
++                self.actions.append((btn,mutates))
++
++    def start(self,work,write=False,otp=None):
++        if not self.allowed():return
+         self.hide_confirm()
+         self.busy=True
+-        self.writing=write
+-        self.fresh=False
++        self.writing=write or bool(otp)
++        if not otp:self.fresh=False
+         self.set_actions()
+-        self.status.configure(text='Verifica della revoca in corso…' if write else 'Aggiornamento elenco dal servizio licenze…')
++        self.status.configure(text='Verifica dell’operazione in corso…' if self.writing else 'Aggiornamento stato dal servizio licenze…')
+         def run():
+             try:
+                 current=licenses.verified_company()
+                 if not current or current.client_id!=self.company:raise RegistryError('Licenza di questa azienda non più verificata.')
+-                snapshot,message=work()
++                if otp:
++                    code=licenses.scanner_company_action('scanner_otp',otp[0],otp[1])
++                    snapshot,message=code,None
++                else:snapshot,message=work()
+                 current=licenses.verified_company()
+                 if not current or current.client_id!=self.company:
+                     snapshot,message=None,'Licenza cambiata. Riapri Impostazioni dispositivi.'
+-                self.results.put((snapshot,message))
+-            except RegistryError as exc:self.results.put((None,str(exc)))
++                self.results.put((snapshot,message,otp))
++            except (RegistryError,licenses.ServiceError) as exc:self.results.put((None,str(exc),otp))
+             except Exception:
+-                self.results.put((None,'Esito non verificato. Aggiorna l’elenco.' if write else 'Elenco palmari non disponibile. Riprova.'))
++                self.results.put((None,'Esito non verificato. Aggiorna l’elenco, senza ripetere l’operazione.' if self.writing else 'Elenco palmari non disponibile. Riprova.',otp))
+         threading.Thread(target=run,daemon=True).start()
+         self.owner.after(80,self.poll)
+ 
+-    def refresh(self):
+-        self.start(lambda:(read_devices(),None))
++    def refresh(self,target=None):
++        def read():
++            state=read_devices()
++            found=state['dispositivi'].get(target)
++            message=(f"Stato di {found['nome']} aggiornato dal servizio licenze." if found else
++                     'Il palmare non è più presente nell’elenco della licenza.') if target else None
++            return state,message
++        self.start(read)
+ 
+     def poll(self):
+         if not self.frame.winfo_exists():return
+-        try:result,message=self.results.get_nowait()
++        try:result,message,otp=self.results.get_nowait()
+         except queue.Empty:
+             self.owner.after(80,self.poll)
+             return
+         self.busy=False
+         self.writing=False
+-        if result is not None:
++        if otp:
++            if result:otp[2](result);message='Codice di associazione creato.'
++            else:otp[3](message);message='Codice non confermato. Controlla la scheda prima di riprovare.'
++        elif result is not None:
+             self.fresh=True
+-            selected=self.selection()
+             self.rows=result['dispositivi']
+-            self.list.delete(*self.list.get_children())
+-            states={'ATTIVA':'Attiva','REVOCATA':'Revocata','LICENZA_NON_ATTIVA':'Non attiva'}
+-            for device,row in sorted(self.rows.items(),key=lambda item:(item[1]['stato']!='ATTIVA',item[1]['nome'].casefold())):
+-                self.list.insert('','end',iid=device,values=(row['nome'],states.get(row['stato'],'Non verificata'),row['ultimo'] or '—'))
+-            if selected in self.rows:self.list.selection_set(selected)
++            self.rename_enabled=result.get('rinomina') is True
++            self.render()
+             if message is None:
+                 message=f"Palmari attivi: {result['occupati']} / {result['max']}."
+                 if not self.rows:message+=' Nessun palmare associato alla licenza.'
+         elif self.rows:
+             message=(message or 'Servizio licenze non disponibile.')+' Ultimo elenco conservato, non verificato.'
++        if not otp and result is not None and not self.rename_enabled and self.rows:
++            message=(message or '')+' Rinomina non disponibile sul server.'
+         self.status.configure(text=message or 'Servizio licenze non disponibile.')
+-        self.selection_changed()
++        self.set_actions()
+--- a/carcode_modules/pack_pagina.py
++++ b/carcode_modules/pack_pagina.py
+@@ -80,7 +80,7 @@
+         archive.configure(text=state)
+         registry.refresh()
+     settings.refresh_archive=refresh_archive
+-    nav_buttons(scanner,[('Ordini palmari',app.apri_scanner),('Impostazioni connessione',lambda:app.apri_scanner(connessione=True))])
++    nav_buttons(scanner,[('Ordini palmari',app.apri_scanner),('Connessione archivio',lambda:app.apri_scanner(connessione=True))])
+     from .palmari_dispositivi import DeviceRegistry
+     registry=DeviceRegistry(scanner,settings,company=context,restricted=bool(
+         getattr(app,'_safe_mode',False) or getattr(app,'_pack_disabled',False)))
+--- a/carcode_modules/licenza_otp.py
++++ b/carcode_modules/licenza_otp.py
+@@ -222,7 +222,7 @@
+     if (not isinstance(rows,list) or type(maximum) is not int or type(used) is not int
+             or min(maximum,used)<0 or any(not isinstance(x,dict) or x.get('id')!=context.client_id for x in rows)):
+         raise ServiceError('Risposta dispositivi non valida o azienda non corrispondente.')
+-    return {'dispositivi':rows,'max':maximum,'occupati':used}
++    return {'dispositivi':rows,'max':maximum,'occupati':used,'rinomina':r.get('rinomina') is True}
+ 
+ def scanner_credentials(*, store=None, device=None):
+     """Use the DPAPI-protected Windows activation; never expose tokens in the UI."""

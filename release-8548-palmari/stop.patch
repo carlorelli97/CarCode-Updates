@@ -1,0 +1,192 @@
+--- a/CarCode.pyw
++++ b/CarCode.pyw
+@@ -2918,6 +2918,9 @@
+         self._outbox=Outbox(SKU_HOME)
+         self._auto_send_status = queue.Queue()
+         self._auto_send_worker = None
++        self._auto_send_stop = threading.Event()
++        self._auto_send_gate = threading.Lock()
++        self._close_after_auto_send = False
+         self._auto_receipt_generation = 0
+         self.pagine_elaborate = tk.StringVar(value="Pagine elaborate: 0")
+         try:
+@@ -4222,7 +4225,11 @@
+         if editor is not None and editor.winfo_exists() and editor._config()!=editor._originale:
+             if not editor.salva():return
+         if getattr(self._auto_send_queue,'unfinished_tasks',0):
+-            messagebox.showinfo('CarCode','Attendi la fine dell’invio ai palmari prima di chiudere.',parent=self);return
++            if self._close_after_auto_send:return
++            if not messagebox.askyesno('Invio ai palmari in corso',
++                'Interrompere l’invio e chiudere? Gli ordini già ricevuti restano. CarCode attende solo la richiesta già partita.',parent=self):return
++            self._interrompi_invio_chiudi()
++            return
+         pack=getattr(self,'_pack_queue',None)
+         if pack is not None and pack.busy():
+             if not getattr(self,'_attesa_chiusura_pack',False):
+@@ -4242,6 +4249,27 @@
+         api=getattr(self,"_carcode_api",None)
+         if api: api.stop()
+         self.destroy()
++
++    def _interrompi_invio_chiudi(self):
++        self._auto_send_stop.set()
++        self._auto_receipt_generation+=1
++        try:
++            with self._auto_send_gate:
++                self._outbox.stop_pending()
++        except OSError:
++            self.stato_palmari.set('Palmari: arresto richiesto, coda locale non salvata. Verifica prima di riaprire.')
++            messagebox.showwarning('Palmari','Impossibile salvare l’arresto della coda. Non riaprire o reinviare alla cieca.',parent=self)
++            return
++        self._close_after_auto_send=True
++        self.stato_palmari.set('Palmari: arresto richiesto · attendo solo la richiesta già partita')
++        self._chiusura_dopo_invio()
++
++    def _chiusura_dopo_invio(self):
++        if getattr(self._auto_send_queue,'unfinished_tasks',0):
++            self.after(250,self._chiusura_dopo_invio)
++            return
++        self._close_after_auto_send=False
++        self._chiudi_sicuro()
+ 
+     def _chiusura_dopo_pack(self):
+         if self._pack_queue.busy():
+@@ -5406,6 +5434,9 @@
+         self.after(500,self._poll_auto_send)
+ 
+     def _enqueue_auto_send(self,pages,shipping,prime_info):
++        if self._auto_send_stop.is_set():
++            self.stato_palmari.set('Palmari: arresto in corso; nuovo PDF non accodato')
++            return
+         try:
+             self._outbox.add(pages,shipping,prime_info,self.varianti.get().strip())
+             self._auto_send_wakeup = True
+@@ -5413,6 +5444,9 @@
+         except Exception as exc:self.stato_palmari.set('Palmari: impossibile salvare la coda: '+str(exc)[:120])
+ 
+     def _resume_outbox(self,schedule=True):
++        if self._auto_send_stop.is_set():
++            if schedule:self.after(30000,self._resume_outbox)
++            return
+         from carcode_modules.palmari import active_config
+         try:
+             cfg=active_config()
+@@ -5429,7 +5463,7 @@
+         if schedule:self.after(30000,self._resume_outbox)
+ 
+     def _run_auto_send(self):
+-        from carcode_modules.palmari import invia_lotto_auto, request, active_config
++        from carcode_modules.palmari import invia_lotto_auto, request, active_config, InvioInterrotto
+         @lru_cache(maxsize=4096)
+         def locate(title):
+             key,_=_spiega_titolo(title)
+@@ -5438,19 +5472,26 @@
+             try:job,cfg,generation=self._auto_send_queue.get_nowait()
+             except queue.Empty:return
+             try:
++                if self._auto_send_stop.is_set():continue
+                 try:
+                     if active_config()!=cfg:raise ValueError('Configurazione cambiata')
+                     request(cfg['url'],cfg['token'],cfg['device'],'order_status')
+                 except Exception:
+                     self._auto_send_status.put('Palmari: server non disponibile; invio ancora in attesa')
+                     continue
+-                self._outbox.state(job,'sending')
++                with self._auto_send_gate:
++                    if self._auto_send_stop.is_set():continue
++                    self._outbox.state(job,'sending')
+                 known=sku_locali_leggi()
+                 if job['variant_path']:known.update(carica_varianti(job['variant_path']))
+-                ids,good,total=invia_lotto_auto(job['pages'],known,leggi_sku_pagina,locate,job['shipping'],job['prime'],cfg,self._auto_send_status.put)
++                ids,good,total=invia_lotto_auto(job['pages'],known,leggi_sku_pagina,locate,job['shipping'],job['prime'],cfg,self._auto_send_status.put,stop=self._auto_send_stop)
+                 if good==len(ids):self._outbox.complete(job)
+                 else:self._outbox.state(job,'review')
++                if self._auto_send_stop.is_set():continue
+                 threading.Thread(target=self._monitor_receipts,args=(cfg,ids,generation,good,total),daemon=True).start()
++            except InvioInterrotto as e:
++                self._outbox.state(job,'review' if e.started else 'stopped')
++                self._auto_send_status.put('Palmari: invio interrotto; verifica gli ordini già partiti' if e.started else 'Palmari: invio non partito')
+             except Exception as e:
+                 # An ambiguous remote response may mean the order was imported. Never replay blindly.
+                 self._outbox.state(job,'review');self._auto_send_status.put('Palmari: invio da verificare: '+str(e)[:130])
+--- a/carcode_modules/manutenzione.py
++++ b/carcode_modules/manutenzione.py
+@@ -153,6 +153,17 @@
+                 if d.get('state')=='pending':jobs.append(d)
+             except (OSError,ValueError,TypeError):continue
+         return sorted(jobs,key=lambda d:d['created'])
++    def stop_pending(self):
++        """Keep local source data; never replay deliberately stopped work."""
++        count=0
++        for p in self.folder.glob('*.json'):
++            try:d=json.loads(p.read_text(encoding='utf-8'))
++            except FileNotFoundError:continue
++            except ValueError:continue
++            if isinstance(d,dict) and d.get('id')==p.stem and d.get('state')=='pending':
++                self.state(d,'stopped')
++                count+=1
++        return count
+     def count_review(self):
+         count=0
+         for p in self.folder.glob('*.json'):
+@@ -160,7 +171,7 @@
+             except (OSError,ValueError):pass
+         return count
+     def state(self,job,state):
+-        if state not in ('pending','sending','review'):raise ValueError('Stato non valido')
++        if state not in ('pending','sending','review','stopped'):raise ValueError('Stato non valido')
+         job['state']=state;atomic_json(self.folder/(job['id']+'.json'),job)
+     def complete(self,job):
+         (self.folder/(job['id']+'.json')).unlink(missing_ok=True)
+--- a/carcode_modules/palmari.py
++++ b/carcode_modules/palmari.py
+@@ -1016,20 +1016,34 @@
+     if set(orders)!=expected:raise ValueError('Ordini mancanti nel lotto: invio sospeso per verifica')
+     return orders,media
+ 
+-def invia_lotto_auto(pages, known, fallback, locate, shipping, prime_info, cfg, status):
++class InvioInterrotto(Exception):
++    """Stop at a boundary; a request already started may have committed."""
++    def __init__(self,started=False):
++        self.started=started
++        super().__init__('Invio interrotto')
++
++def invia_lotto_auto(pages, known, fallback, locate, shipping, prime_info, cfg, status, *, stop=None):
+     """Invia prima gli ordini; aggiorna poi solo le foto nuove, senza ripetere l'import.
+     L'archivio remoto resta autorevole. Un esito ambiguo non va ritentato alla cieca.
+     """
+     from . import storico as archive
+     from concurrent.futures import ThreadPoolExecutor
++    started=False
++    def checkpoint():
++        if stop is not None and stop.is_set():raise InvioInterrotto(started)
++    checkpoint()
+     orders,media=prepara_lotto(pages,known,fallback,locate,shipping,prime_info)
++    checkpoint()
+     archive.arricchisci_invio(CONFIG.parent,orders,media)
++    checkpoint()
+     status(f'Invio di {len(orders)} ordini al server…')
+     actual={}
+     # Keep batches bounded, preserving the print sequence and entire individual orders.
+     ids=list(orders)
+     for offset in range(0,len(ids),100):
+         batch={k:orders[k] for k in ids[offset:offset+100]}
++        checkpoint()
++        started=True
+         result=request(cfg['url'],cfg['token'],cfg['device'],'import',orders=batch,compact=True)
+         remote=result.get('orders',{})
+         if not isinstance(remote,dict):raise ValueError('Risposta importazione non valida')
+@@ -1054,11 +1068,13 @@
+             if key and not l.get('image'):links.setdefault(key,link)
+             targets.append((k,l,r,key))
+     resolved={}
++    checkpoint()
+     if links:
+         with ThreadPoolExecutor(max_workers=8) as pool:
+             resolved=dict(zip(links,pool.map(archive.risolvi_immagine,links.values())))
+     photo_errors=0
+     for k,l,r,key in targets:
++        checkpoint()
+         url=l.get('image') or resolved.get(key,'')
+         if not archive.valid_image(url):continue
+         try:
