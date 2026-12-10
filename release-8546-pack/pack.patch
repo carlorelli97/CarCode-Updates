@@ -1,0 +1,726 @@
+--- a/CarCode.pyw
++++ b/CarCode.pyw
+@@ -3044,7 +3044,9 @@
+         for name,cmd in entries[:3]:nav_button(nav_body,name,cmd)
+         group('Spedizioni',[('Crea spedizione',lambda:self.apri_flusso_ordini(True)),('Nuova spedizione',lambda:self.apri_spedizioni('nuova')),('LDV e tracking',lambda:self.apri_spedizioni('ldv'))])
+         for name,cmd in entries[3:]:nav_button(nav_body,name,cmd)
+-        group('Dispositivi',[('Palmari',self.apri_scanner),('Connessione',lambda:self.apri_scanner(connessione=True))])
++        group('Dispositivi',[('Palmari',self.apri_scanner),('Pack',self.apri_pack),
++                             ('Impostazioni dispositivi',self.apri_impostazioni_dispositivi),
++                             ('Connessione',lambda:self.apri_scanner(connessione=True))])
+         group('Impostazioni',[('Impostazioni PDF',lambda:self._dashboard_page('settings_pdf')),('Integrazioni',self.apri_integrazioni),('Spedisci.online / LDV',self.apri_spedizioni),('Zone e luoghi',self.apri_editor_serie),('QR inserzioni',lambda:self.apri_centro_operativo('qr')),('Accesso e backup',self.apri_accesso_backup),('Licenza e informazioni',self.apri_informazioni)])
+         nav_toggle=ctk.CTkButton(nav,text='☰  Chiudi menu',width=170,height=36,command=toggle_nav,fg_color='#25446A',hover_color='#34587F');nav_toggle.grid(row=0,column=0,pady=(8,2))
+         nav_toggle_bottom=ctk.CTkButton(nav,text='«  Riduci',width=170,height=32,command=toggle_nav,fg_color='transparent');nav_toggle_bottom.grid(row=4,column=0,pady=5)
+@@ -3666,8 +3668,12 @@
+         self._embedded_active=page
+         self._active_page="internal"
+         self._genera_bar.grid_remove()
++        groups = {
++            "Spedizioni ▾": ("Crea spedizione", "Nuova spedizione", "LDV e tracking"),
++            "Dispositivi ▾": ("Palmari", "Pack", "Impostazioni dispositivi", "Connessione"),
++        }
+         for title,button in self._nav_buttons.items():
+-            selected=title==page.menu or (title=="Spedizioni ▾" and page.menu in ("Crea spedizione","Nuova spedizione","LDV e tracking"))
++            selected = title==page.menu or page.menu in groups.get(title, ())
+             button.configure(fg_color="#2863C5" if selected else "transparent")
+ 
+     def _build_settings_pdf(self,ctk):
+@@ -4223,6 +4229,16 @@
+             if not editor.salva():return
+         if getattr(self._auto_send_queue,'unfinished_tasks',0):
+             messagebox.showinfo('CarCode','Attendi la fine dell’invio ai palmari prima di chiudere.',parent=self);return
++        pack=getattr(self,'_pack_queue',None)
++        if pack is not None and pack.busy():
++            if not getattr(self,'_attesa_chiusura_pack',False):
++                self._attesa_chiusura_pack=True
++                pack.stop()
++                self._chiusura_dopo_pack()
++            return
++        if getattr(self,'_pack_settings_busy',lambda:False)():
++            messagebox.showinfo('CarCode','Attendi la fine dell’operazione Pack prima di chiudere.',parent=self)
++            return
+         # Apply a verified staged release only on ordinary user-requested closure.
+         from carcode_update import apply_on_close
+         apply_on_close(self)
+@@ -4233,6 +4249,13 @@
+         if api: api.stop()
+         self.destroy()
+ 
++    def _chiusura_dopo_pack(self):
++        if self._pack_queue.busy():
++            self.after(350,self._chiusura_dopo_pack)
++        else:
++            self._attesa_chiusura_pack=False
++            self._chiudi_sicuro()
++
+     def riapri_ultimo_pdf(self):
+         if not self._ultimo_pdf or not os.path.isfile(self._ultimo_pdf):
+             messagebox.showwarning("PDF preparato", "Il file non è più nella cartella originale.", parent=self)
+@@ -4250,6 +4273,24 @@
+         from carcode_modules.flusso_ordini import apri
+         apri(self, SKU_HOME, shipping, foreign)
+ 
++    def apri_pack(self):
++        return self._apri_area_dispositivi()
++
++    def apri_impostazioni_dispositivi(self):
++        return self._apri_area_dispositivi(impostazioni=True)
++
++    def _apri_area_dispositivi(self, impostazioni=False):
++        from carcode_modules.pack_pagina import apri
++        self._pack_disabled = os.environ.get('CARCODE_COLLAUDO_ISOLATO') == '1'
++        def archivio_pack():
++            from carcode_modules.palmari import active_config
++            try:
++                # The warehouse in use by Scanner, not the SKU/depot spreadsheet.
++                return str(active_config().get('url') or '')
++            except (OSError, ValueError):
++                return ''
++        return apri(self, SKU_HOME, archivio_pack, impostazioni=impostazioni)
++
+     def apri_spedizioni(self, mode="account"):
+         from carcode_modules.spedizioni import apri
+         apri(self, SKU_HOME, mode=mode)
+--- /dev/null
++++ b/carcode_modules/pack_abbinamento.py
+@@ -0,0 +1,29 @@
++"""Pack device codes through the existing trusted CarCode licence API."""
++import hashlib
++import re
++from .licenza_otp import scanner_credentials, api, verified_company
++from .pack_integrato import PackError
++
++def genera_codice(archive, name, *, credentials=scanner_credentials, transport=api, context=verified_company):
++    managed = archive == 'company-otp'
++    if not managed and (not isinstance(archive,str) or not re.fullmatch(r'https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec',archive)):
++        raise PackError('Configura prima il collegamento ai Palmari in CarCode Windows.')
++    name=str(name or '').strip()
++    if not name or len(name)>60 or not name.isprintable():
++        raise PackError('Inserisci un nome di postazione, massimo 60 caratteri.')
++    account=context()
++    if not account:raise PackError('La licenza Windows non è verificata.')
++    v=credentials()
++    if v.get('id')!=account.client_id or v.get('dispositivo')!=account.device_id or v.get('app')!='Windows':
++        raise PackError('Il PC non è autorizzato per questa azienda.')
++    payload={k:v[k] for k in ('id','app','dispositivo','token')}
++    payload.update(azione='pack_windows_otp',nome=name,archive_source='managed' if managed else 'scanner',
++                   archive_hash='' if managed else hashlib.sha256(archive.encode('ascii')).hexdigest())
++    try:r=transport(payload)
++    except Exception:raise PackError('Servizio abbinamento Pack non raggiungibile.') from None
++    if not isinstance(r,dict) or r.get('ok') is not True:
++        raise PackError('Il servizio licenze non ha autorizzato l’abbinamento Pack per questo archivio.')
++    otp=r.get('otp')
++    if not isinstance(otp,str) or not re.fullmatch(r'[0-9]{6}',otp):
++        raise PackError('Codice Pack non confermato dal servizio.')
++    return otp
+--- /dev/null
++++ b/carcode_modules/pack_integrato.py
+@@ -0,0 +1,188 @@
++"""Pack in CarCode Windows. No automatic start or changes to fulfillment status."""
++from dataclasses import dataclass
++from contextlib import contextmanager
++from pathlib import Path
++from urllib.parse import urlsplit
++from urllib.request import build_opener, Request, HTTPRedirectHandler
++import hashlib, json, os, re, threading, time, uuid
++from . import pack_print_core as core
++from .spedizioni import dpapi
++from .manutenzione import atomic_json
++
++ALIAS=re.compile(r'[A-Za-z0-9_-]{1,60}\Z')
++TRACK=re.compile(r'[A-Za-z0-9_.-]{1,150}\Z')
++SAFE_ACTIONS={'pack_jobs','pack_take','pack_finish','pack_admin_print'}
++
++class PackError(RuntimeError): pass
++class PackRedirect(HTTPRedirectHandler):
++    def redirect_request(self,req,fp,code,msg,headers,newurl):
++        dest=urlsplit(newurl)
++        if dest.scheme!='https' or dest.hostname not in ('script.google.com','script.googleusercontent.com') or dest.username or dest.password or dest.port not in (443,None):
++            return None
++        if req.get_method()=='POST' and code not in (301,302,303):
++            return None
++        return super().redirect_request(req,fp,code,msg,headers,newurl)
++
++def request(c,action,**kw):
++    if action not in SAFE_ACTIONS or not core.URL_RE.fullmatch(c['url']):raise PackError('Collegamento Pack non valido.')
++    data={'action':action,'token':c['token'],'device':c['device'],'printer':c['alias'],**kw}
++    req=Request(c['url'],data=json.dumps(data).encode(),headers={'Content-Type':'application/json'})
++    try:
++        with build_opener(PackRedirect()).open(req,timeout=18) as r: payload=r.read(2_000_001)
++        decoded=json.loads(payload) if len(payload)<=2_000_000 else None
++    except Exception:raise PackError('Servizio Pack non raggiungibile. Controlla il collegamento.') from None
++    if not isinstance(decoded,dict) or not decoded.get('ok'):
++        raise PackError('Il servizio Pack non ha autorizzato l’operazione.')
++    return decoded
++
++def config_path(home,company):
++    if not company:raise PackError('Attiva prima CarCode per questa azienda.')
++    return Path(home)/'pack'/hashlib.sha256(company.encode()).hexdigest()/'postazione.dat'
++
++def load(home,company,protect=dpapi):
++    path=config_path(home,company)
++    if not path.exists():return {}
++    return json.loads(protect(path.read_bytes(),True))
++
++def save(home,company,value,protect=dpapi):
++    path=config_path(home,company);path.parent.mkdir(parents=True,exist_ok=True)
++    file=path.with_name(uuid.uuid4().hex+'.tmp')
++    try:
++        file.write_bytes(protect(json.dumps(value).encode(),False))
++        os.replace(file,path)
++    finally:file.unlink(missing_ok=True)
++
++def validate(values,device,profile_home,printers):
++    p={k:str(values.get(k,'')).strip() for k in ('url','token','alias','printer','format','sumatra','mode')}
++    if not core.URL_RE.fullmatch(p['url']) or not ALIAS.fullmatch(p['alias']) or not 32<=len(p['token'])<=512:
++        raise PackError('Controlla collegamento, nome postazione e token della stampante.')
++    if p['printer'] not in printers:raise PackError('Scegli una stampante installata in Windows.')
++    raw=Path(p['sumatra'])
++    if raw.name.lower()!='sumatrapdf.exe' or not raw.is_absolute() or not raw.is_file():
++        raise PackError('Indica il percorso di SumatraPDF.exe, necessario per inviare i PDF.')
++    if p['format'] not in ('noscale','fit') or p['mode'] not in ('pdf','broker'):
++        raise PackError('Controlla formato e provenienza delle etichette.')
++    p.update(device=device,labels=str(Path(profile_home)/'etichette'))
++    return p
++
++def find_sumatra():
++    candidates=[Path(os.environ.get(e,''))/folder/'SumatraPDF.exe' for e,folder in
++                [('LOCALAPPDATA','SumatraPDF'),('LOCALAPPDATA','Programs/SumatraPDF'),
++                 ('ProgramFiles','SumatraPDF'),('ProgramFiles(x86)','SumatraPDF')] if os.environ.get(e)]
++    return next((str(p) for p in candidates if p.is_file()),'')
++
++def broker_resolver(home):
++    from .spedizioni import tenant_name
++    from .ordini_marketplace import profiles
++    from .pack_ldv import Account,Resolver
++    data=profiles(home)
++    if not 1<=len(data)<=3:raise PackError('Configura da uno a tre account in Spedisci.online.')
++    accounts=[];seen=set()
++    for profile in data.values():
++        tenant=tenant_name(profile.get('tenant',''))
++        client_id=profile.get('client_id','');secret=profile.get('client_secret','')
++        key=(tenant,client_id)
++        if key in seen:raise PackError('Gli account Spedisci.online devono essere distinti.')
++        seen.add(key)
++        accounts.append(Account(tenant+'.spedisci.online',client_id,secret))
++    return Resolver(accounts)
++
++@contextmanager
++def worker_lock(path=None):
++    if os.name!='nt':raise PackError('La coda Pack è disponibile su Windows.')
++    import msvcrt
++    path=Path(path or Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'CarCodePackPrint'/'pack_queue.lock')
++    path.parent.mkdir(parents=True,exist_ok=True)
++    with path.open('a+b') as f:
++        f.seek(0)
++        if not f.read(1):f.write(b'0');f.flush()
++        f.seek(0)
++        try:msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
++        except OSError:raise PackError('La coda Pack è già attiva su questo PC.') from None
++        try:yield
++        finally:f.seek(0);msvcrt.locking(f.fileno(),msvcrt.LK_UNLCK,1)
++
++def cancels(home):
++    from .market_azienda import cancellation_refs
++    return {str(oid).strip().upper() for _channel,_store,oid in cancellation_refs(home)}
++
++def process_one(home,c,order,resolver=None,fetch=request,printer=core.send,cancel_list=cancels):
++    target=core.canonical(order)
++    def ensure_clear():
++        try:hold=target in cancel_list(home)
++        except Exception:raise PackError('Non riesco a verificare gli avvisi di annullamento: stampa in attesa.') from None
++        if hold:raise PackError('Richiesta di annullamento: controlla l’ordine prima di stampare.')
++    def protected_fetch(config,action,**kw):
++        if action=='pack_take':ensure_clear()
++        return fetch(config,action,**kw)
++    def protected_print(config,pdf):
++        ensure_clear()
++        return printer(config,pdf)
++    return core.process(c,order,request=protected_fetch,print_pdf=protected_print,resolver=resolver)
++
++@dataclass
++class QueueState:
++    message:str='Coda spenta.'
++    running:bool=False
++
++class PackQueue:
++    def __init__(self):
++        self.stop_event=threading.Event()
++        self.thread=None
++        self.state=QueueState()
++    def busy(self):return self.thread is not None and self.thread.is_alive()
++    def stop(self):
++        if self.busy():
++            self.stop_event.set()
++            self.state=QueueState('Chiusura della coda dopo l’operazione in corso…',True)
++    def start(self,home,company,c,online_company):
++        if self.busy():return
++        self.stop_event.clear()
++        self.state=QueueState('Collegamento alla coda…',True)
++        def run():
++            last='Coda spenta.'
++            try:
++                with worker_lock():
++                    available=core.printers()
++                    if c['printer'] not in available:raise PackError('Stampante non disponibile. Nessun lavoro acquisito.')
++                    resolver=broker_resolver(home) if c['mode']=='broker' else None
++                    retry={}
++                    while not self.stop_event.is_set():
++                        if online_company()!=company:raise PackError('La licenza aziendale è cambiata. Coda fermata.')
++                        try:
++                            jobs=request(c,'pack_jobs').get('jobs')
++                            if not isinstance(jobs,list) or len(jobs)>5000:raise PackError('Coda non verificabile.')
++                        except PackError as e:self.state=QueueState(str(e),True);self.stop_event.wait(10);continue
++                        self.state=QueueState(f'Coda attiva · {len(jobs)} in attesa',True)
++                        for order in jobs:
++                            if self.stop_event.is_set() or online_company()!=company:break
++                            if not isinstance(order,str) or retry.get(order,0)>time.monotonic():continue
++                            retry[order]=time.monotonic()+15
++                            try:
++                                result=process_one(home,c,order,resolver)
++                                if result in ('UNKNOWN','DISPATCHING_UNCONFIRMED'):
++                                    raise PackError('Esito stampa incerto. Coda fermata: verifica registro e stampante.')
++                            except PackError as e:
++                                if str(e).startswith('Esito stampa incerto'):raise
++                                self.state=QueueState(str(e),True);retry[order]=time.monotonic()+90
++                            except Exception:
++                                self.state=QueueState('Etichetta non verificata. Nessuna ristampa automatica.',True);retry[order]=time.monotonic()+90
++                        retry={k:v for k,v in retry.items() if k in jobs}
++                        self.stop_event.wait(4)
++            except PackError as exc:last=str(exc)
++            except Exception:last='Coda fermata. Controlla configurazione della stampante e collegamento.'
++            finally:self.state=QueueState(last,False)
++        self.thread=threading.Thread(target=run,name='pack-queue',daemon=True); self.thread.start()
++
++def authorized_print(c,order,admin,operation,reason='',dispatch='',state='',fetch=request):
++    if not 32<=len(admin)<=512:raise PackError('Serve il token amministratore Pack.')
++    if operation not in ('status','reprint','reconcile'):raise PackError('Operazione non valida.')
++    admin_config={**c,'token':admin,'alias':'ADMIN'}
++    fields={'id':core.canonical(order),'operation':operation}
++    if operation!='status':
++        if not 1<=len(reason.strip())<=200 or not dispatch:raise PackError('Controlla il registro e inserisci una motivazione.')
++        fields.update(dispatch=dispatch,confirm='VERIFICATO',reason=reason.strip())
++        if operation=='reconcile':
++            if state not in ('SENT','UNKNOWN'):raise PackError('Esito non valido.')
++            fields['state']=state
++    return fetch(admin_config,'pack_admin_print',**fields)
+--- /dev/null
++++ b/carcode_modules/pack_ldv.py
+@@ -0,0 +1,76 @@
++"""Read-only shipment lookup, Spedisci.online Client API 2026-09."""
++import base64, getpass, json, os, re, time
++from urllib.parse import urlencode, quote
++from urllib.request import Request, build_opener, HTTPRedirectHandler
++from urllib.error import HTTPError
++
++class Blocked(RuntimeError): pass
++class NoRedirect(HTTPRedirectHandler):
++    def redirect_request(self,*args,**kwargs): return None
++
++def http_json(url,headers,data=None):
++    req=Request(url,headers=headers,data=data)
++    with build_opener(NoRedirect()).open(req,timeout=25) as r:
++        body=r.read(36*1024*1024+1)
++    if len(body)>36*1024*1024: raise Blocked('Risposta troppo grande')
++    return json.loads(body)
++
++class Account:
++    def __init__(self,host,client_id,secret,transport=http_json):
++        if not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.spedisci\.online',host): raise ValueError('Host Spedisci.online non valido')
++        if not client_id or not secret: raise ValueError('Credenziali mancanti')
++        self.base='https://'+host;self.client_id=client_id;self.secret=secret;self.transport=transport;self.token=None;self.expiry=0
++    def auth(self):
++        if not self.token or time.monotonic()>=self.expiry:
++            data=urlencode(dict(grant_type='client_credentials',client_id=self.client_id,client_secret=self.secret,scope='client-api')).encode()
++            r=self.transport(self.base+'/oauth/token',{'Accept':'application/json','Content-Type':'application/x-www-form-urlencoded'},data)
++            if str(r.get('token_type','')).lower()!='bearer' or not r.get('access_token'): raise Blocked('Token OAuth non valido')
++            self.token=r['access_token'];self.expiry=time.monotonic()+max(0,int(r['expires_in'])-60)
++        return self.token
++    def get(self,path,params=None):
++        url=self.base+'/api/2026-09/'+path+('?' + urlencode(params) if params else '')
++        for attempt in range(2):
++            try:return self.transport(url,{'Accept':'application/json','Authorization':'Bearer '+self.auth()})
++            except HTTPError as e:
++                if e.code!=401 or attempt:raise
++                self.token=None
++    def lookup(self,reference):
++        page=1;rows=[]
++        while page<=100:
++            r=self.get('shipments',dict(reference=reference,page=page,per_page=200))
++            if not isinstance(r.get('data'),list): raise Blocked('Elenco spedizioni non valido')
++            for s in r['data']:
++                if s.get('reference')!=reference: raise Blocked('Riferimento non identico')
++                rows.append(s)
++            meta=r.get('meta')
++            if not isinstance(meta,dict) or meta.get('current_page')!=page or not isinstance(meta.get('last_page'),int) or meta['last_page']<page: raise Blocked('Paginazione non verificabile')
++            if page==meta['last_page']:return rows
++            page+=1
++        raise Blocked('Troppe pagine')
++    def download(self,tracking):
++        if not isinstance(tracking,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,150}',tracking) or tracking in ('.','..'): raise Blocked('LDV non valida')
++        r=self.get('shipments/'+quote(tracking,safe='')+'/label',dict(format='pdf',returnLabel='separate'))
++        if r.get('trackingNumber')!=tracking or not isinstance(r.get('pdf'),str): raise Blocked('LDV PDF non disponibile o non corrispondente')
++        raw=base64.b64decode(r['pdf'],validate=True)
++        if not 20<=len(raw)<=25*1024*1024 or not raw.startswith(b'%PDF-') or b'%%EOF' not in raw[-2048:]:raise Blocked('PDF non valido')
++        return raw
++
++class Resolver:
++    def __init__(self,accounts):
++        if not 1<=len(accounts)<=3:raise ValueError('Configurare da 1 a 3 account')
++        self.accounts=accounts
++    def __call__(self,reference):
++        result=self.resolve(reference)
++        return result[0] if result else None
++    def resolve(self,reference):
++        found=[]
++        # Fail closed if any configured account is unavailable or ambiguous.
++        for account in self.accounts:
++            found.extend((account,s) for s in account.lookup(reference))
++        if not found:return None
++        if len(found)!=1:raise Blocked('Più spedizioni per lo stesso riferimento: controllo manuale')
++        a,s=found[0]
++        if s.get('status',{}).get('key')!='processing' or s.get('shippedAt') or s.get('collectedAt') or s.get('deliveredAt') or s.get('manifestId') is not None:raise Blocked('Spedizione non in preparazione')
++        if s.get('parcels')!=1:raise Blocked('Multicollo: controllo manuale')
++        tracking=s.get('trackingNumber');return a.download(tracking),tracking
++
+--- /dev/null
++++ b/carcode_modules/pack_pagina.py
+@@ -0,0 +1,245 @@
++"""Embedded CarCode page; native desktop dialogs and consoles are not used."""
++from pathlib import Path
++import queue, threading
++import tkinter as tk
++import customtkinter as ctk
++from .palmari import InternalPage
++from .licenza_otp import verified_company
++from . import pack_integrato as logic
++
++def company_id():
++    company=verified_company()
++    return company.client_id if company else None
++
++def apri(app,home,archivio_pack=None,*,impostazioni=False):
++    context=company_id()
++    current=getattr(app,'_pack_page',None)
++    current_settings=getattr(app,'_device_settings_page',None)
++    if (current is not None and current_settings is not None and current.winfo_exists()
++        and current_settings.winfo_exists() and current.company_key==context):
++        if impostazioni:current_settings.refresh_archive()
++        return (current_settings if impostazioni else current).show()
++    for old in (current,current_settings):
++        if old is not None and old.winfo_exists():old.destroy()
++    worker=getattr(app,'_pack_queue',None)
++    if worker is None:
++        worker=logic.PackQueue();app._pack_queue=worker
++    page=InternalPage(app,'Pack')
++    settings=InternalPage(app,'Impostazioni dispositivi')
++    page.company_key=context
++    app._pack_page=page
++    app._device_settings_page=settings
++    scroll=ctk.CTkScrollableFrame(page,fg_color='#0B1525')
++    scroll.pack(fill='both',expand=True,padx=12,pady=8)
++    options=ctk.CTkScrollableFrame(settings,fg_color='#0B1525')
++    options.pack(fill='both',expand=True,padx=12,pady=8)
++    def show():
++        if impostazioni:settings.refresh_archive()
++        return (settings if impostazioni else page).show()
++    def label(parent,text,large=False):
++        w=ctk.CTkLabel(parent,text=text,anchor='w',justify='left',wraplength=480,
++                       text_color='#F5F8FD' if large else '#BFD0E4',
++                       font=ctk.CTkFont(size=24 if large else 13,weight='bold' if large else 'normal'))
++        w.pack(fill='x',anchor='w',padx=15,pady=(8,4))
++        return w
++    def card(host=scroll):
++        p=ctk.CTkFrame(host,fg_color='#16263D',corner_radius=13);p.pack(fill='x',pady=6,padx=8)
++        return p
++    def row(parent,text,initial='',secret=False):
++        f=ctk.CTkFrame(parent,fg_color='transparent');f.pack(fill='x',padx=15,pady=5)
++        ctk.CTkLabel(f,text=text,width=185,anchor='w').pack(side='left')
++        w=ctk.CTkEntry(f,show='•' if secret else '',width=265)
++        if initial:w.insert(0,str(initial))
++        w.pack(side='left',fill='x',expand=True,padx=(8,0))
++        return w
++    def button(parent,text,cmd):
++        b=ctk.CTkButton(parent,text=text,command=cmd,height=34)
++        b.pack(side='left',padx=(0,8),pady=4);return b
++    def toolbar(parent):
++        r=ctk.CTkFrame(parent,fg_color='transparent');r.pack(anchor='w',padx=15,pady=8);return r
++    def nav_buttons(parent,items):
++        bar=ctk.CTkFrame(parent,fg_color='transparent')
++        bar.pack(fill='x',padx=15,pady=(6,10))
++        for col,(caption,command) in enumerate(items):
++            bar.grid_columnconfigure(col,weight=1,uniform='dispositivi')
++            ctk.CTkButton(bar,text=caption,command=command,height=34).grid(row=0,column=col,sticky='ew',padx=4)
++    head=card()
++    label(head,'Pack',True)
++    label(head,'Gestisci la coda delle etichette della postazione. Per abbinare un Pack Android o scegliere una stampante, apri le impostazioni.')
++    nav_buttons(head,[('Impostazioni dispositivi',app.apri_impostazioni_dispositivi)])
++    title=card(options)
++    label(title,'Impostazioni dispositivi',True)
++    label(title,'Palmari per preparare gli ordini. Pack per imballare e stampare le etichette.')
++    scanner=card(options)
++    label(scanner,'Palmari',True)
++    archive=label(scanner,'')
++    def refresh_archive():
++        try:found=archivio_pack() if archivio_pack else ''
++        except (OSError,ValueError):found=''
++        state='Archivio ordini configurato per i palmari.' if found else 'Archivio ordini non configurato per i palmari.'
++        archive.configure(text=state)
++    settings.refresh_archive=refresh_archive
++    nav_buttons(scanner,[('Gestisci palmari',app.apri_scanner),('Impostazioni connessione',lambda:app.apri_scanner(connessione=True))])
++    pairing=card(options)
++    label(pairing,'Pack',True)
++    label(pairing,'Per l’app Android usa il codice di abbinamento: CarCode sceglie l’archivio dei palmari, senza richiedere un altro accesso Google.')
++    if not context:
++        label(head,'Licenza aziendale non verificata. La coda non può partire.')
++        label(pairing,'Per abbinare e configurare Pack serve una licenza aziendale verificata.')
++        app._pack_settings_busy=lambda:False
++        return show()
++    restricted=bool(getattr(app,'_safe_mode',False) or getattr(app,'_pack_disabled',False))
++    try:cfg=[logic.load(home,context)] if not restricted else [{}]
++    except Exception:cfg=[{}];restricted=True
++    queue_card=card();label(queue_card,'Coda etichette',True)
++    state=label(queue_card,'Coda spenta.')
++    status=tk.StringVar(master=page,value='Configura la postazione per iniziare.' if not cfg[0] else 'Postazione configurata.')
++    for group in (queue_card,pairing):
++        label(group,'').configure(textvariable=status)
++    local_busy=[False]
++    tasks=queue.Queue()
++    actions=[]
++    app._pack_settings_busy=lambda:local_busy[0]
++    def task(call,done=None):
++        if local_busy[0] or restricted:return
++        local_busy[0]=True;status.set('Operazione in corso…')
++        def run():
++            try:result=call();tasks.put((True,result,done))
++            except logic.PackError as e:tasks.put((False,str(e),None))
++            except Exception:tasks.put((False,'Operazione non riuscita. Controlla configurazione o collegamento.',None))
++        threading.Thread(target=run,daemon=True).start()
++    name=row(pairing,'Nome della postazione','Pack')
++    code=label(pairing,'Nessun codice attivo')
++    def genera():
++        from .pack_abbinamento import genera_codice
++        where=archivio_pack() if archivio_pack else ''
++        title=name.get()
++        def received(value):
++            code.configure(text='Codice Pack: '+value+'  ·  valido 10 minuti')
++            status.set('Inserisci il codice sul palmare.')
++            page.after(600000,lambda:code.configure(text='Genera un nuovo codice Pack.') if page.winfo_exists() and value in code.cget('text') else None)
++        task(lambda:genera_codice(where,title),received)
++    paired=button(toolbar(pairing),'Genera codice Pack',genera)
++    if restricted:paired.configure(state='disabled')
++    config_box=card(options);label(config_box,'Stampante Pack',True)
++    url=row(config_box,'Collegamento Pack',cfg[0].get('url',''))
++    alias=row(config_box,'Nome della postazione',cfg[0].get('alias',''))
++    token=row(config_box,'Token stampante',secret=True)
++    label(config_box,'Inseriscilo la prima volta. Se è già salvato, lascia vuoto.')
++    selector_row=toolbar(config_box)
++    printers=ctk.CTkComboBox(selector_row,values=['Cerca stampanti'],state='readonly',width=255)
++    printers.set(cfg[0].get('printer','Cerca stampanti'));printers.pack(side='left',padx=(0,8))
++    def found(values):
++        printers.configure(values=values or ['Nessuna stampante trovata'])
++        if printers.get() not in values:printers.set('Scegli una stampante' if values else 'Nessuna stampante trovata')
++        status.set('Scegli la stampante della postazione.')
++    button(selector_row,'Trova stampanti',lambda:task(logic.core.printers,found))
++    extras=ctk.CTkFrame(config_box,fg_color='transparent')
++    exe=row(extras,'SumatraPDF.exe',cfg[0].get('sumatra') or logic.find_sumatra())
++    f=toolbar(extras); mode=ctk.CTkComboBox(f,values=['PDF associato','Spedisci.online'],state='readonly',width=175)
++    mode.set('Spedisci.online' if cfg[0].get('mode')=='broker' else 'PDF associato');mode.pack(side='left',padx=(0,8))
++    fmt=ctk.CTkComboBox(f,values=['Originale','Adatta alla carta'],state='readonly',width=175)
++    fmt.set('Adatta alla carta' if cfg[0].get('format')=='fit' else 'Originale');fmt.pack(side='left')
++    bar=toolbar(config_box)
++    def toggle_extra():
++        if extras.winfo_manager():extras.pack_forget()
++        else:extras.pack(fill='x',before=bar)
++    button(bar,'Opzioni etichetta',toggle_extra)
++    def store_settings():
++        if worker.busy():status.set('Ferma la coda prima di cambiare postazione.');return
++        data=dict(url=url.get(),alias=alias.get(),token=token.get() or cfg[0].get('token',''),printer=printers.get(),
++                  sumatra=exe.get(),mode='broker' if mode.get()=='Spedisci.online' else 'pdf',
++                  format='fit' if fmt.get()=='Adatta alla carta' else 'noscale')
++        def commit():
++            if company_id()!=context:raise logic.PackError('La licenza aziendale è cambiata.')
++            clean=logic.validate(data,cfg[0].get('device') or logic.uuid.uuid4().hex,
++                                 logic.config_path(home,context).parent,logic.core.printers())
++            if clean['mode']=='broker':logic.broker_resolver(home)
++            answer=logic.request(clean,'pack_jobs')
++            if not isinstance(answer.get('jobs'),list):raise logic.PackError('Coda non verificabile: impostazioni non salvate.')
++            logic.save(home,context,clean)
++            return clean
++        def saved(value):
++            cfg[0]=value;token.delete(0,'end');status.set('Postazione salvata e collegamento verificato.')
++        task(commit,saved)
++    save_btn=button(bar,'Salva e collega',store_settings)
++    actions.append(save_btn)
++    row0=toolbar(queue_card)
++    def enable():
++        if restricted or company_id()!=context:return
++        if not cfg[0]:status.set('Prima salva e collega la postazione.');return
++        worker.start(home,context,dict(cfg[0]),company_id)
++    launch=button(row0,'Avvia coda',enable)
++    stop=button(row0,'Ferma coda',worker.stop)
++    other=card()
++    note=label(other,'Operazioni etichette')
++    manual=ctk.CTkFrame(other,fg_color='transparent')
++    order=row(manual,'Numero ordine');track=row(manual,'Tracking verificato');pdf=row(manual,'Percorso PDF')
++    f=toolbar(manual)
++    def local_labels():
++        if not cfg[0] or company_id()!=context:raise logic.PackError('Configura prima la postazione.')
++        return cfg[0]
++    def associate():
++        values=(order.get().strip(),pdf.get().strip().strip('"'),track.get().strip())
++        def op():
++            if not logic.TRACK.fullmatch(values[2]):raise logic.PackError('Inserisci il tracking verificato.')
++            try:logic.core.associate(local_labels()['labels'],values[0],values[1],values[2])
++            except FileExistsError:raise logic.PackError('Questo ordine ha già un PDF associato. Nessun file sostituito.') from None
++        task(op,lambda _:status.set('PDF associato. Non è stato stampato.'))
++    button(f,'Associa PDF',associate)
++    def test_print():
++        values=pdf.get().strip().strip('"')
++        if confirmation.get()!='PROVA':
++            status.set('Per la prova usa un PDF non di spedizione e digita PROVA.');return
++        def op():
++            p=Path(values);logic.core.check_pdf(p);logic.core.send(local_labels(),p)
++        task(op,lambda _:status.set('PDF di prova inviato alla stampante.'))
++    confirmation=row(manual,'Conferma stampa di prova')
++    button(toolbar(manual),'Invia solo PDF di prova',test_print)
++    admin=ctk.CTkFrame(other,fg_color='transparent')
++    ref=row(admin,'Ordine da verificare');admin_token=row(admin,'Token amministratore',secret=True)
++    reason=row(admin,'Motivo della ristampa');checked=ctk.CTkCheckBox(admin,text='Ho verificato stampante e registro; nessuna stampa è in corso.')
++    checked.pack(anchor='w',padx=15,pady=8)
++    ref_guard=[None];info=label(admin,'Consulta prima il registro per questo ordine.')
++    def read_admin():
++        if worker.busy():info.configure(text='Ferma la coda di questa postazione prima di procedere.');return
++        name=ref.get().strip();secret=admin_token.get().strip()
++        def op():return logic.authorized_print(local_labels(),name,secret,'status')
++        def found_admin(result):
++            dispatch=result.get('dispatch');state0=result.get('state')
++            ref_guard[0]=(name,dispatch) if isinstance(dispatch,str) and dispatch else None
++            info.configure(text='Registro: '+(state0 if state0 in ('SENT','UNKNOWN','DISPATCHING','QUEUED') else 'verificare l’esito'))
++        task(op,found_admin)
++    def reprint():
++        name=ref.get().strip();secret=admin_token.get().strip();why=reason.get()
++        if worker.busy() or not checked.get() or not ref_guard[0] or ref_guard[0][0]!=name:
++            info.configure(text='Ferma la coda, consulta il registro e verifica la stampa prima di richiedere la ristampa.');return
++        dispatch=ref_guard[0][1]
++        ref_guard[0]=None; checked.deselect()
++        def op():
++            if logic.core.canonical(name) in logic.cancels(home):raise logic.PackError('Richiesta di annullamento: ristampa bloccata.')
++            logic.authorized_print(local_labels(),name,secret,'reprint',reason=why,dispatch=dispatch)
++        def done(_):
++            admin_token.delete(0,'end');info.configure(text='Ristampa autorizzata accodata dal servizio. Nessuna stampa diretta da questa pagina.')
++        task(op,done)
++    rr=toolbar(admin);button(rr,'Consulta registro',read_admin);button(rr,'Richiedi ristampa',reprint)
++    rb=toolbar(other)
++    def toggle(frame):
++        if frame.winfo_manager(): frame.pack_forget()
++        else:frame.pack(fill='x')
++    button(rb,'Associa PDF e prova stampa',lambda:toggle(manual));button(rb,'Ristampa autorizzata',lambda:toggle(admin))
++    def refresh():
++        try:
++            while True:
++                ok,value,done=tasks.get_nowait();local_busy[0]=False
++                if ok and done:done(value)
++                elif not ok:status.set(str(value))
++        except queue.Empty:pass
++        state.configure(text=worker.state.message)
++        launch.configure(state='normal' if cfg[0] and not worker.busy() and not restricted else 'disabled')
++        stop.configure(state='normal' if worker.busy() else 'disabled')
++        for action in actions:action.configure(state='disabled' if worker.busy() or local_busy[0] or restricted else 'normal')
++        if page.winfo_exists():page.after(200,refresh)
++    if restricted:status.set('Pack non disponibile in modalità protetta o con impostazioni illeggibili.')
++    refresh()
++    return show()
+--- /dev/null
++++ b/carcode_modules/pack_print_core.py
+@@ -0,0 +1,90 @@
++"""Pack print operations, surfaced by the integrated CarCode page."""
++import argparse, getpass, hashlib, json, os, re, shutil, subprocess, tempfile, time, urllib.request
++from pathlib import Path
++
++HOME=Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'CarCodePackPrint'
++CONFIG=HOME/'config.json'
++ID_RE=re.compile(r'[A-Z0-9][A-Z0-9_./ -]{0,119}\Z')
++URL_RE=re.compile(r'https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec\Z')
++def canonical(value):
++    value=str(value).strip().upper()
++    if not ID_RE.fullmatch(value): raise ValueError('Numero ordine non valido')
++    return value
++
++def label_path(folder,order):
++    return Path(folder)/(hashlib.sha256(canonical(order).encode('utf-8')).hexdigest()+'.pdf')
++
++def check_pdf(path):
++    with open(path,'rb') as f:
++        if f.read(5)!=b'%PDF-': raise ValueError('File non PDF')
++        f.seek(0,2)
++        n=f.tell()
++        if n>25*1024*1024 or n<20: raise ValueError('Dimensione PDF non valida')
++        f.seek(max(0,n-2048))
++        if b'%%EOF' not in f.read(): raise ValueError('PDF incompleto')
++
++def associate(folder,order,source,tracking=None):
++    if tracking and not re.fullmatch(r'[A-Za-z0-9_.-]{1,150}',tracking):raise ValueError('Tracking non valido')
++    source=Path(source);check_pdf(source);dest=label_path(folder,order);dest.parent.mkdir(parents=True,exist_ok=True)
++    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
++        stage=Path(tmp)/'label.pdf';shutil.copyfile(source,stage);check_pdf(stage)
++        # Atomic publication without replacing a previously associated label.
++        if os.name=='nt': os.rename(stage,dest)
++        else: os.link(stage,dest)
++    if tracking:
++        if not re.fullmatch(r'[A-Za-z0-9_.-]{1,150}',tracking): raise ValueError('Tracking non valido')
++        dest.with_suffix('.tracking').write_text(tracking,encoding='utf-8')
++    return dest
++
++def api(c,action,**kw):
++    if not URL_RE.fullmatch(c['url']): raise ValueError('URL Google non valido')
++    payload={'action':action,'token':c['token'],'device':c['device'],'printer':c['alias'],**kw}
++    req=urllib.request.Request(c['url'],data=json.dumps(payload).encode(),headers={'Content-Type':'application/json'})
++    with urllib.request.urlopen(req,timeout=40) as r: result=json.loads(r.read(2_000_000))
++    if not result.get('ok'): raise RuntimeError(result.get('error','Errore Google'))
++    return result
++
++def printers():
++    out=subprocess.check_output(['powershell.exe','-NoProfile','-NonInteractive','-Command','[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-Printer | Select-Object -ExpandProperty Name'],timeout=20,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
++    return [x.strip() for x in out.decode('utf-8-sig').splitlines() if x.strip()]
++
++def send(c,pdf):
++    # Success means the PDF application returned success, not physical delivery.
++    proc=subprocess.run([c['sumatra'],'-print-to',c['printer'],'-print-settings',c.get('format','noscale'),'-silent',str(pdf)],timeout=60,check=False,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
++    if proc.returncode!=0: raise RuntimeError('Invio stampa non confermato')
++
++def process(c,order,request=api,print_pdf=send,resolver=None):
++    source=label_path(c['labels'],order)
++    if resolver is None and not source.is_file(): return 'WAITING_LABEL'
++    with tempfile.TemporaryDirectory() as tmp:
++        snapshot=Path(tmp)/'label.pdf';tracking=None
++        if resolver is not None:
++            result=resolver.resolve(canonical(order)) if hasattr(resolver,'resolve') else None
++            if hasattr(resolver,'resolve'):
++                if result is None:return 'WAITING_LABEL'
++                raw,tracking=result
++            else:raw=resolver(canonical(order))
++            if raw is None: return 'WAITING_LABEL'
++            snapshot.write_bytes(raw)
++            check_pdf(snapshot)
++        else:
++            try: shutil.copyfile(source,snapshot);check_pdf(snapshot)
++            except (OSError,ValueError): return 'WAITING_LABEL'
++            try:tracking=source.with_suffix('.tracking').read_text(encoding='utf-8').strip()
++            except OSError:pass
++            if tracking and not re.fullmatch(r'[A-Za-z0-9_.-]{1,150}',tracking):return 'WAITING_LABEL'
++        # No retry of take on network failure. A lost response means no print.
++        taken=request(c,'pack_take',id=order,tracking=tracking or '')
++        if not taken.get('acquired'): return 'SKIPPED'
++        dispatch=taken['dispatch'];state='UNKNOWN'
++        try: print_pdf(c,snapshot);state='SENT'
++        except Exception: pass
++        # Retry acknowledgment only, NEVER repeat the print operation.
++        for i in range(3):
++            try:
++                request(c,'pack_finish',id=order,dispatch=dispatch,state=state,tracking=tracking or '')
++                return state
++            except Exception:
++                if i<2: time.sleep(2)
++        return 'DISPATCHING_UNCONFIRMED'
++
