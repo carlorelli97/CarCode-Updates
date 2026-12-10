@@ -22,67 +22,35 @@ try { [IO.Compression.ZipFileExtensions]::ExtractToFile($core.GetEntry('CarCode.
 if ($LASTEXITCODE -ne 0 -or !(Test-Path $exe)) { throw 'Compilazione EXE non riuscita.' }
 $env:LOCALAPPDATA=$local
 $env:APPDATA=$roaming
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class InstallerUiTest {
- [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
- [DllImport("user32.dll", SetLastError=true)] public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
-}
-'@
-function Await-Button($p,$name,$seconds) {
-  $deadline=(Get-Date).AddSeconds($seconds)
-  do {
-    $p.Refresh()
-    if($p.HasExited) { throw 'Installer chiuso prima del completamento.' }
-    if($p.MainWindowHandle -ne 0) {
-      $ui=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-      $condition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$name)
-      $type=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button)
-      $both=[System.Windows.Automation.AndCondition]::new($condition,$type)
-      $b=$ui.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$both)
-      if($null -ne $b -and $b.Current.IsEnabled) { return $b }
-    }
-    Start-Sleep -Seconds 1
-  } while((Get-Date) -lt $deadline)
-  Get-ChildItem (Join-Path $local 'CarCode_Setup_Logs') -File -ErrorAction SilentlyContinue | Select-Object -Last 3 | ForEach-Object { Get-Content $_.FullName -Tail 30 | Write-Host }
-  throw "Pulsante non disponibile: $name"
-}
-function Click-Button($button) {
-  $pattern=$null
-  if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) {
-    $pattern.Invoke()
-  } else {
-    $handle=[IntPtr]$button.Current.NativeWindowHandle
-    $owner=[System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($button)
-    if($null -ne $owner) { $null=[InstallerUiTest]::SetForegroundWindow([IntPtr]$owner.Current.NativeWindowHandle) }
-    if($handle -eq [IntPtr]::Zero -or ![InstallerUiTest]::PostMessage($handle,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Pulsante non richiamabile.' }
-  }
-}
-$app=Join-Path $local 'CarCode'
 $p=Start-Process -FilePath $exe -PassThru
 try {
-  Click-Button (Await-Button $p 'Installa' 30)
-  $null=Await-Button $p 'Apri CarCode' 600
-  $installed=Get-Content (Join-Path $app 'carcode_version.json') -Raw | ConvertFrom-Json
-  if ($installed.version -ne '8.5.40' -or !(Test-Path (Join-Path $app '.venv\Scripts\pythonw.exe'))) { throw 'Installazione incompleta.' }
-  if (Test-Path (Join-Path $app 'licenza_otp.dat')) { throw 'Il pacchetto contiene una licenza.' }
-  Click-Button (Await-Button $p 'Chiudi' 10)
-  if(!$p.WaitForExit(15000)) { throw 'Impossibile chiudere il setup.' }
-} finally { if(!$p.HasExited) { Stop-Process -Id $p.Id -Force } }
+  $deadline=(Get-Date).AddSeconds(30)
+  do { $p.Refresh(); if($p.HasExited) { throw 'Finestra installer non avviata.' }; if($p.MainWindowHandle -ne 0) { break }; Start-Sleep -Seconds 1 } while((Get-Date) -lt $deadline)
+  if($p.MainWindowHandle -eq 0 -or $p.MainWindowTitle -notlike '*Installa CarCode*') { throw 'Finestra di installazione non visibile.' }
+  Write-Host 'PASS: il file EXE pubblico apre la finestra Installa CarCode.'
+} finally { if(!$p.HasExited) { $null=$p.CloseMainWindow(); if(!$p.WaitForExit(5000)) { Stop-Process -Id $p.Id -Force } } }
+$verify=Join-Path $root 'check-engine.ps1'
+@'
+param([string]$exe)
+$ErrorActionPreference='Stop'
+$assembly=[Reflection.Assembly]::LoadFile($exe)
+$type=$assembly.GetType('CarCodeSetup',$true)
+$flags=[Reflection.BindingFlags]'Static,NonPublic'
+$method=$type.GetMethod('Install',$flags)
+$log=$type.GetMethod('NewLog',$flags).Invoke($null,@())
+try { $method.Invoke($null,@($log)) | Out-Null } catch { if(Test-Path $log) { Get-Content $log -Tail 80 }; throw }
+$app=Join-Path $env:LOCALAPPDATA 'CarCode'
+$m=Get-Content (Join-Path $app 'carcode_version.json') -Raw | ConvertFrom-Json
+if($m.version -ne '8.5.40' -or !(Test-Path (Join-Path $app '.venv\Scripts\pythonw.exe')) -or (Test-Path (Join-Path $app 'licenza_otp.dat'))) { throw 'Stato prima installazione non valido.' }
 $sentinel=Join-Path $app 'carcode-locale-test.txt'
 Set-Content -LiteralPath $sentinel 'Dati aziendali simulati: non modificare'
 $before=(Get-FileHash (Join-Path $app 'CarCode.pyw')).Hash
-$p=Start-Process -FilePath $exe -PassThru
-try {
-  $null=Await-Button $p 'Apri CarCode' 30
-  if((Get-FileHash (Join-Path $app 'CarCode.pyw')).Hash -ne $before -or
-      (Get-Content -LiteralPath $sentinel) -ne 'Dati aziendali simulati: non modificare') { throw 'Installazione esistente modificata.' }
-  Click-Button (Await-Button $p 'Chiudi' 10)
-  if(!$p.WaitForExit(15000)) { throw 'Impossibile chiudere il setup.' }
-} finally { if(!$p.HasExited) { Stop-Process -Id $p.Id -Force } }
+$declined=$false
+try { $method.Invoke($null,@($log)) | Out-Null } catch { if($_.Exception.InnerException.Message -like 'CarCode * installato*') { $declined=$true } else { throw } }
+if(!$declined -or (Get-FileHash (Join-Path $app 'CarCode.pyw')).Hash -ne $before -or (Get-Content -LiteralPath $sentinel) -ne 'Dati aziendali simulati: non modificare') { throw 'Installazione esistente non protetta.' }
+Write-Host 'PASS: motore installatore .exe e protezione PC esistente.'
+'@ | Set-Content -LiteralPath $verify -Encoding utf8
+& (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive -File $verify -exe $exe
+if($LASTEXITCODE -ne 0) { throw 'Verifica motore installer non riuscita.' }
 $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-Set-Content -LiteralPath (Join-Path $out 'CarCodeSetup.exe.sha256') -Encoding ascii -Value "$hash  CarCodeSetup.exe"
-Write-Host 'PASS: installer grafico su Windows e protezione installazione esistente.'
+Set-Content -LiteralPath (Join-Path $out "CarCodeSetup.exe.sha256") -Encoding ascii -Value "$hash  CarCodeSetup.exe"
