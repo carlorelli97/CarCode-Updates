@@ -72,6 +72,6 @@ if($LASTEXITCODE -ne 0){ throw 'Impossibile verificare il menu Dispositivi e Pac
 & (Join-Path $app '.venv\Scripts\python.exe') (Join-Path $PSScriptRoot 'test_dispositivi.py') $app
 if($LASTEXITCODE -ne 0){ throw 'Impossibile verificare la lista e la revoca dei palmari.' }
 & (Join-Path $app '.venv\Scripts\python.exe') (Join-Path $PSScriptRoot 'test_stop.py') $app
-if($LASTEXITCODE -ne 0){ throw 'Impossibile verificare l’arresto dell’invio ai palmari.' }
+if($LASTEXITCODE -ne 0){ throw 'Verifica arresto invio ai palmari non riuscita.' }
 $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
 Set-Content -LiteralPath (Join-Path $out "CarCodeSetup.exe.sha256") -Encoding ascii -Value "$hash  CarCodeSetup.exe"
