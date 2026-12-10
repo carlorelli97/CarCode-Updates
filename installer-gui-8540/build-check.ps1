@@ -24,6 +24,14 @@ $env:LOCALAPPDATA=$local
 $env:APPDATA=$roaming
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class InstallerUiTest {
+ [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+ [DllImport("user32.dll", SetLastError=true)] public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+}
+'@
 function Await-Button($p,$name,$seconds) {
   $deadline=(Get-Date).AddSeconds($seconds)
   do {
@@ -32,7 +40,9 @@ function Await-Button($p,$name,$seconds) {
     if($p.MainWindowHandle -ne 0) {
       $ui=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
       $condition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$name)
-      $b=$ui.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
+      $type=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button)
+      $both=[System.Windows.Automation.AndCondition]::new($condition,$type)
+      $b=$ui.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$both)
       if($null -ne $b -and $b.Current.IsEnabled) { return $b }
     }
     Start-Sleep -Seconds 1
@@ -41,7 +51,15 @@ function Await-Button($p,$name,$seconds) {
   throw "Pulsante non disponibile: $name"
 }
 function Click-Button($button) {
-  ($button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)).Invoke()
+  $pattern=$null
+  if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) {
+    $pattern.Invoke()
+  } else {
+    $handle=[IntPtr]$button.Current.NativeWindowHandle
+    $owner=[System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($button)
+    if($null -ne $owner) { $null=[InstallerUiTest]::SetForegroundWindow([IntPtr]$owner.Current.NativeWindowHandle) }
+    if($handle -eq [IntPtr]::Zero -or ![InstallerUiTest]::PostMessage($handle,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Pulsante non richiamabile.' }
+  }
 }
 $app=Join-Path $local 'CarCode'
 $p=Start-Process -FilePath $exe -PassThru
