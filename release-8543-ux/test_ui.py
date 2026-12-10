@@ -129,7 +129,8 @@ def generic_dialog_regressions():
  ns={**globals(), 'dialogs':dialoghi.dialogs,'filedialog':dialoghi.filedialog,
      'matches':dialoghi.matches,'chosen_path':dialoghi.chosen_path}
  exec(case,ns)
- ns['verify_dialogs'](root)
+ with tempfile.TemporaryDirectory() as isolated:
+  ns['verify_dialogs'](Path(isolated))
 if __name__=='__main__':
  test()
  generic_dialog_regressions()
