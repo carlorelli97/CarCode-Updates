@@ -1,0 +1,56 @@
+name: Pubblica CarCode Windows 8.5.40
+on:
+  push:
+    branches: [main]
+    paths: ['release-8540/pacchetto.b64']
+concurrency:
+  group: publish-carcode-8540
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+      - name: Prepara e verifica Windows
+        shell: pwsh
+        run: ./release-8540/build-test.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CarCode-8.5.40-release
+          path: release-output/
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CarCode-8.5.40-release
+          path: release-output
+      - name: Pubblica i tre file in una volta sola
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-output
+          test "$(jq -r '.version' version.json)" = 8.5.40
+          echo "$(jq -r '.sha256' version.json)  CarCode-update.zip" | sha256sum -c
+          if gh release view v8.5.40 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "La release esiste già: nessun file sovrascritto." >&2
+            exit 1
+          fi
+          gh release create v8.5.40 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "CarCode Windows 8.5.40" --notes "Pacchetto neutro, installazione completa e aggiornamento dalla 8.5.7. Include matita per i depositi, menu aperto all'avvio, stato Google e Aggiorna ora." CarCode_8.5.40.zip CarCode-update.zip version.json
+          gh release view v8.5.40 --repo "$GITHUB_REPOSITORY" --json isDraft,assets,tagName,url --jq 'select(.isDraft == false and (.assets | map(.name) | sort) == ["CarCode-update.zip","CarCode_8.5.40.zip","version.json"]) | .url' | grep -Fx "https://github.com/$GITHUB_REPOSITORY/releases/tag/v8.5.40"
