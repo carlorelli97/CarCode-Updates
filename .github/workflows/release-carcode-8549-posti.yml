@@ -1,0 +1,64 @@
+name: Pubblica CarCode Windows 8.5.49
+on:
+  push:
+    branches: ['release/windows-posti-palmari-8549']
+    paths: ['.github/workflows/release-carcode-8549-posti.yml', 'release-8549-posti/**']
+concurrency:
+  group: publish-carcode-8549
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+      - name: Compila aggiornamento e installer
+        shell: pwsh
+        run: python release-8549-posti/prepare.py
+      - name: Controlla Windows, menu Pack e prima installazione
+        shell: pwsh
+        run: ./release-8549-posti/check.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CarCode-8.5.49-release
+          path: |
+            release-8549-posti/release/CarCode_8.5.49.zip
+            release-8549-posti/release/CarCode-update.zip
+            release-8549-posti/release/version.json
+            download-output/CarCodeSetup.exe
+            download-output/CarCodeSetup.exe.sha256
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CarCode-8.5.49-release
+          path: assets
+      - name: Pubblica soltanto se tutti i file sono coerenti
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir upload
+          find assets -type f -exec cp {} upload/ \;
+          cd upload
+          test "$(jq -r '.version' version.json)" = 8.5.49
+          echo "$(jq -r '.sha256' version.json)  CarCode-update.zip" | sha256sum -c
+          sha256sum -c CarCodeSetup.exe.sha256
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          test "$latest" = v8.5.48
+          gh release create v8.5.49 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "CarCode Windows 8.5.49" --notes "Richiesta posti palmari aggiuntivi da Impostazioni dispositivi: visualizza disponibilità, quantità richiesta e prepara email al gestore licenze. Nessuna modifica automatica ai limiti. Conserva licenze, configurazioni e ordini." CarCode_8.5.49.zip CarCode-update.zip version.json CarCodeSetup.exe CarCodeSetup.exe.sha256
