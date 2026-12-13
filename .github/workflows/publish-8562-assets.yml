@@ -1,0 +1,52 @@
+name: Completa asset CarCode Windows 8.5.62
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  completa:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Genera CarCode-update.zip, version.json e SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out && cd out
+          REL=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name=="v8.5.62") | .id' | head -1)
+          test -n "$REL"
+          AID=$(gh api "repos/$GITHUB_REPOSITORY/releases/$REL/assets?per_page=100" --jq '.[] | select(.name=="CarCode_8.5.62.zip") | .id')
+          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$AID" > CarCode_8.5.62.zip
+          test "$(stat -c%s CarCode_8.5.62.zip)" = "85910520"
+          cp CarCode_8.5.62.zip CarCode-update.zip
+          sha256sum CarCode_8.5.62.zip > CarCode_8.5.62.zip.sha256
+          sha256sum CarCode-update.zip > CarCode-update.zip.sha256
+          curl -fsSL -o old.json https://github.com/carlorelli97/CarCode-Updates/releases/download/v8.5.49/version.json
+          python3 - <<'PY'
+          import json, hashlib
+          d = json.load(open('old.json'))
+          h = hashlib.sha256(open('CarCode-update.zip','rb').read()).hexdigest()
+          notes = 'Centro notifiche. Aggiornamento cumulativo dalla 8.5.7 in poi, installazione pulita con lo stesso ZIP completo, senza disinstallare: preserva licenze, configurazioni, ordini e dati Google.'
+          def fix(o):
+              if isinstance(o, dict): return {k: fix(v) for k, v in o.items()}
+              if isinstance(o, list): return [fix(v) for v in o]
+              if isinstance(o, str): return o.replace('8.5.49','8.5.62').replace('8549','8562')
+              return o
+          d = fix(d)
+          for k in list(d):
+              lk = k.lower()
+              if lk in ('sha256','hash','checksum','digest'): d[k] = h
+              if lk in ('notes','changelog','description','release_notes'): d[k] = notes
+              if 'min' in lk and 'version' in lk: d[k] = '8.5.7'
+              if lk in ('date','released_at','release_date','published_at'): d[k] = '2026-12-13'
+          d.update(version='8.5.62', tag='v8.5.62', sha256=h, download_url='https://github.com/carlorelli97/CarCode-Updates/releases/download/v8.5.62/CarCode-update.zip', full_download_url='https://github.com/carlorelli97/CarCode-Updates/releases/download/v8.5.62/CarCode_8.5.62.zip', minimum_supported_version='8.5.7', cumulative=True, clean_install=True, preserve_data=True, notes=notes)
+          json.dump(d, open('version.json','w'), ensure_ascii=False, indent=2)
+          print(json.dumps(d, ensure_ascii=False, indent=2))
+          PY
+          for f in CarCode-update.zip CarCode_8.5.62.zip.sha256 CarCode-update.zip.sha256 version.json; do
+            OLD=$(gh api "repos/$GITHUB_REPOSITORY/releases/$REL/assets?per_page=100" --jq ".[] | select(.name==\"$f\") | .id" || true)
+            if [ -n "$OLD" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$OLD"; fi
+            gh api -X POST -H "Content-Type: application/octet-stream" --input "$f" "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$REL/assets?name=$f" --jq '.name'
+          done
+          gh api "repos/$GITHUB_REPOSITORY/releases/$REL" --jq '.assets[] | [.name, (.size|tostring), .digest] | @tsv'
