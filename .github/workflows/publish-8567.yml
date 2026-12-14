@@ -36,6 +36,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP/pub"
-          gh release create v8.5.67 --title "CarCode Windows 8.5.67" --notes "CarCode Windows 8.5.67" --latest CarCode_8.5.67.zip CarCode-update.zip version.json
-          gh release view v8.5.67 --json tagName,name,isLatest,assets --jq '{tag: .tagName, title: .name, latest: .isLatest, assets: [.assets[] | {name: .name, size: .size}]}'
+          cd "$GITHUB_WORKSPACE"
+          gh release create v8.5.67 --title "CarCode Windows 8.5.67" --notes "CarCode Windows 8.5.67" --latest "$RUNNER_TEMP/pub/CarCode_8.5.67.zip" "$RUNNER_TEMP/pub/CarCode-update.zip" "$RUNNER_TEMP/pub/version.json"
+          gh release view v8.5.67 --json tagName,name,assets --jq '{tag: .tagName, title: .name, assets: [.assets[] | {name: .name, size: .size}]}'
