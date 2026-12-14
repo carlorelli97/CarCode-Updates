@@ -1,0 +1,41 @@
+name: Pubblica CarCode Windows 8.5.67
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  pubblica:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scarica e verifica CarCode 8.5.67
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view v8.5.67 >/dev/null 2>&1; then echo 'Release v8.5.67 gia esistente'; exit 1; fi
+          mkdir -p "$RUNNER_TEMP/pub"
+          cd "$RUNNER_TEMP/pub"
+          curl -fL -o CarCode_8.5.67.zip "https://muse.ai/files/1230848453434600/1934584510858851/3fqkw4npimb54hp7logmdoy7/CarCode_8.5.67.zip"
+          curl -fL -o CarCode-update.zip "https://muse.ai/files/1230848453434600/1882413462760488/et463n7azkinih4dq7xxf7yl/CarCode-update.zip"
+          curl -fL -o version.json "https://muse.ai/files/1230848453434600/1662413608956347/n1zg8pk72c2lnone1pgrtn54/version.json"
+          test "$(stat -c%s CarCode_8.5.67.zip)" = "86589368"
+          test "$(stat -c%s CarCode-update.zip)" = "991505"
+          test "$(stat -c%s version.json)" = "6624"
+          echo "5cf5aacc15c9656d3b66e907fbdbdab42ef0061feaea4233315e324c3104dfe2  CarCode_8.5.67.zip" | sha256sum -c -
+          echo "32c57160ce1f58599658bd334d13497b5fb78eb1310d3d5979f0467f65fe4cb2  CarCode-update.zip" | sha256sum -c -
+          echo "a54713cd95b629779a2a4daf4fc6a29c293962b57bd27b61c6ff7d9aa00f2a8c  version.json" | sha256sum -c -
+          grep -q '8.5.67' version.json
+          ls -l
+          sha256sum CarCode_8.5.67.zip CarCode-update.zip version.json
+      - name: Crea release v8.5.67
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pub"
+          gh release create v8.5.67 --title "CarCode Windows 8.5.67" --notes "CarCode Windows 8.5.67" --latest CarCode_8.5.67.zip CarCode-update.zip version.json
+          gh release view v8.5.67 --json tagName,name,isLatest,assets --jq '{tag: .tagName, title: .name, latest: .isLatest, assets: [.assets[] | {name: .name, size: .size}]}'
