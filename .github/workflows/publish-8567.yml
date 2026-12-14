@@ -1,4 +1,4 @@
-name: Pubblica CarCode Windows 8.5.67
+name: Sostituisci asset CarCode Windows 8.5.67
 
 on:
   workflow_dispatch:
@@ -7,35 +7,52 @@ permissions:
   contents: write
 
 jobs:
-  pubblica:
+  sostituisci:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - name: Scarica e verifica CarCode 8.5.67
+      - name: Scarica e verifica pacchetto ponte 8.5.67
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v8.5.67 >/dev/null 2>&1; then echo 'Release v8.5.67 gia esistente'; exit 1; fi
+          gh release view v8.5.67 --json tagName,assets --jq '.tagName'
           mkdir -p "$RUNNER_TEMP/pub"
           cd "$RUNNER_TEMP/pub"
-          curl -fL -o CarCode_8.5.67.zip "https://muse.ai/files/1230848453434600/1934584510858851/3fqkw4npimb54hp7logmdoy7/CarCode_8.5.67.zip"
-          curl -fL -o CarCode-update.zip "https://muse.ai/files/1230848453434600/1882413462760488/et463n7azkinih4dq7xxf7yl/CarCode-update.zip"
-          curl -fL -o version.json "https://muse.ai/files/1230848453434600/1662413608956347/n1zg8pk72c2lnone1pgrtn54/version.json"
-          test "$(stat -c%s CarCode_8.5.67.zip)" = "86589368"
-          test "$(stat -c%s CarCode-update.zip)" = "991505"
-          test "$(stat -c%s version.json)" = "6624"
-          echo "5cf5aacc15c9656d3b66e907fbdbdab42ef0061feaea4233315e324c3104dfe2  CarCode_8.5.67.zip" | sha256sum -c -
-          echo "32c57160ce1f58599658bd334d13497b5fb78eb1310d3d5979f0467f65fe4cb2  CarCode-update.zip" | sha256sum -c -
-          echo "a54713cd95b629779a2a4daf4fc6a29c293962b57bd27b61c6ff7d9aa00f2a8c  version.json" | sha256sum -c -
+          curl -fL -o CarCode_8.5.67.zip "https://muse.ai/files/1230848453434600/1194333906770595/u84vys2vfva3zuvnu578jhch/CarCode_8.5.67.zip"
+          curl -fL -o CarCode-update.zip "https://muse.ai/files/1230848453434600/1930011428179040/8butgkvwovcwa3fuvsyp3m3m/CarCode-update.zip"
+          curl -fL -o version.json "https://muse.ai/files/1230848453434600/2347209062705377/atkrt83fyo4cv0rnwgqyrdom/version.json"
+          test "$(stat -c%s CarCode_8.5.67.zip)" = "86497347"
+          test "$(stat -c%s CarCode-update.zip)" = "945074"
+          test "$(stat -c%s version.json)" = "5982"
+          echo "ba145b5edc71321fce9fc47b8feab4b950a3dd6118ac492faba402bd9289c07f  CarCode_8.5.67.zip" | sha256sum -c -
+          echo "0a0c9a8042044df20792c3bc27630c7b632fbfc6cdd2bd15d2417563ec3be7ce  CarCode-update.zip" | sha256sum -c -
+          echo "0cf58e76287d5f21af82d413de682186da13d880c86a90bc27b4d149c78a709b  version.json" | sha256sum -c -
           grep -q '8.5.67' version.json
           ls -l
           sha256sum CarCode_8.5.67.zip CarCode-update.zip version.json
-      - name: Crea release v8.5.67
+      - name: Rigenera .sha256 e sostituisci asset v8.5.67
         shell: bash
         run: |
           set -euo pipefail
-          cd "$GITHUB_WORKSPACE"
-          gh release create v8.5.67 --title "CarCode Windows 8.5.67" --notes "CarCode Windows 8.5.67" --latest "$RUNNER_TEMP/pub/CarCode_8.5.67.zip" "$RUNNER_TEMP/pub/CarCode-update.zip" "$RUNNER_TEMP/pub/version.json"
-          gh release view v8.5.67 --json tagName,name,assets --jq '{tag: .tagName, title: .name, assets: [.assets[] | {name: .name, size: .size}]}'
+          cd "$RUNNER_TEMP/pub"
+          sha256sum CarCode_8.5.67.zip > CarCode_8.5.67.zip.sha256
+          sha256sum CarCode-update.zip > CarCode-update.zip.sha256
+          cat CarCode_8.5.67.zip.sha256 CarCode-update.zip.sha256
+          gh release upload v8.5.67 --clobber CarCode_8.5.67.zip CarCode-update.zip version.json CarCode_8.5.67.zip.sha256 CarCode-update.zip.sha256
+      - name: Verifica asset sostituiti
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view v8.5.67 --json tagName,isLatest,assets --jq '{tagName, isLatest, assets: [.assets[] | {name, size}]}'
+          mkdir -p "$RUNNER_TEMP/verifica"
+          cd "$RUNNER_TEMP/verifica"
+          gh release download v8.5.67
+          test "$(stat -c%s CarCode_8.5.67.zip)" = "86497347"
+          test "$(stat -c%s CarCode-update.zip)" = "945074"
+          test "$(stat -c%s version.json)" = "5982"
+          sha256sum -c CarCode_8.5.67.zip.sha256
+          sha256sum -c CarCode-update.zip.sha256
+          echo "0cf58e76287d5f21af82d413de682186da13d880c86a90bc27b4d149c78a709b  version.json" | sha256sum -c -
+          sha256sum CarCode_8.5.67.zip CarCode-update.zip version.json
