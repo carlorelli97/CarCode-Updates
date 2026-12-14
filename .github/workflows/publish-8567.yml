@@ -18,8 +18,8 @@ jobs:
         run: |
           set -euo pipefail
           gh release view v8.5.67 --json tagName,assets --jq '.tagName'
-          mkdir -p "$RUNNER_TEMP/pub"
-          cd "$RUNNER_TEMP/pub"
+          mkdir -p "$GITHUB_WORKSPACE/pub"
+          cd "$GITHUB_WORKSPACE/pub"
           curl -fL -o CarCode_8.5.67.zip "https://muse.ai/files/1230848453434600/1194333906770595/u84vys2vfva3zuvnu578jhch/CarCode_8.5.67.zip"
           curl -fL -o CarCode-update.zip "https://muse.ai/files/1230848453434600/1930011428179040/8butgkvwovcwa3fuvsyp3m3m/CarCode-update.zip"
           curl -fL -o version.json "https://muse.ai/files/1230848453434600/2347209062705377/atkrt83fyo4cv0rnwgqyrdom/version.json"
@@ -36,7 +36,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP/pub"
+          cd "$GITHUB_WORKSPACE/pub"
           sha256sum CarCode_8.5.67.zip > CarCode_8.5.67.zip.sha256
           sha256sum CarCode-update.zip > CarCode-update.zip.sha256
           cat CarCode_8.5.67.zip.sha256 CarCode-update.zip.sha256
@@ -46,8 +46,8 @@ jobs:
         run: |
           set -euo pipefail
           gh release view v8.5.67 --json tagName,isLatest,assets --jq '{tagName, isLatest, assets: [.assets[] | {name, size}]}'
-          mkdir -p "$RUNNER_TEMP/verifica"
-          cd "$RUNNER_TEMP/verifica"
+          mkdir -p "$GITHUB_WORKSPACE/verifica"
+          cd "$GITHUB_WORKSPACE/verifica"
           gh release download v8.5.67
           test "$(stat -c%s CarCode_8.5.67.zip)" = "86497347"
           test "$(stat -c%s CarCode-update.zip)" = "945074"
